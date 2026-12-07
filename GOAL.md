@@ -46,8 +46,9 @@ Writing these down so they stop eating weekends:
 
 ## Principles
 
-1. **The hot path stays in Rust.** Anything that fires more than ~50 times per turn (stream deltas,
-   token accounting) is a built-in. Never a cross-process call.
+1. **Frequent work stays inside runes.** Things that happen hundreds of times per reply, like each
+   streamed word or token counting, are handled by runes itself. Asking an extension every time
+   would slow the reply down.
 2. **Extensions are subprocesses over stdio JSON-RPC.** Same transport as MCP, so one client covers
    both. An extension can be written in any language, including TypeScript, and crashing one must
    not crash the session.
@@ -66,6 +67,7 @@ Writing these down so they stop eating weekends:
       resume, plain REPL
 - [ ] **v1.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
 - [ ] **v1.2** — extension host: stdio JSON-RPC, 7 hooks, per-hook timeout, crash isolation
+      (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 - [ ] **v1.3** — compaction when the transcript passes a token budget
 - [ ] **v1.4** — second provider (native Anthropic `/v1/messages`)
 
@@ -82,6 +84,5 @@ If any of these become true, the project lost its point:
 
 ## Open questions
 
-- Where does the extension config live — `~/.runes/config.toml` or per-project `.rh/`?
 - Do I need a second snapshotting layer (files before edits), or is the session log enough?
 - Compaction: model-summarised, or a structural truncation I can predict?
