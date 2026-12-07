@@ -1,0 +1,33 @@
+use anyhow::Result;
+
+pub struct Config {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let base_url =
+            std::env::var("RUNES_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".into());
+        let api_key = std::env::var("RUNES_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .unwrap_or_default();
+        let model = std::env::var("RUNES_MODEL").unwrap_or_else(|_| "gpt-4o-mini".into());
+        Ok(Self {
+            base_url,
+            api_key,
+            model,
+        })
+    }
+
+    /// Warn loudly when someone points at the public API without a key.
+    pub fn check(&self) {
+        if self.api_key.is_empty() && self.base_url.contains("api.openai.com") {
+            eprintln!(
+                "warning: no RUNES_API_KEY or OPENAI_API_KEY set; requests to {} will fail",
+                self.base_url
+            );
+        }
+    }
+}
