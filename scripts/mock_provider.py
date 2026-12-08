@@ -4,6 +4,7 @@
 Reply depends on the last message:
 - a tool result         -> a short text answer about it
 - a prompt with "slow"  -> a long answer, one word every 0.2 s (for testing Esc)
+- "bash: <command>"     -> a `bash` tool call running <command> (for trying extensions)
 - any other prompt      -> a `read Cargo.toml` tool call
 """
 import json
@@ -36,10 +37,18 @@ class H(BaseHTTPRequestHandler):
                 time.sleep(delay)
 
         try:
-            if last.get("role") == "tool":
-                name = "runes" if 'name = "runes"' in last["content"] else "unknown"
-                say(f"Tool said the package is {name}. Done.")
-            elif "slow" in (last.get("content") or ""):
+            content = last.get("content") or ""
+            if last.get("role") == "tool" and content.startswith("Blocked"):
+                say(f"The tool was blocked: {content}")
+            elif last.get("role") == "tool" and 'name = "runes"' not in content:
+                say(f"Tool said: {content.strip()[:200]}")
+            elif last.get("role") == "tool":
+                say("Tool said the package is runes. Done.")
+            elif content.startswith("bash:"):
+                args = json.dumps({"command": content[len("bash:"):].strip()})
+                send({"choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "id": "call_b", "function": {"name": "bash", "arguments": args}}]}}]})
+            elif "slow" in content:
                 say(" ".join(f"word{i}" for i in range(1, 61)), delay=0.2)
             else:
                 for frag in ['{"path":', '"Cargo.toml"}']:
