@@ -110,10 +110,20 @@ Commands the engine accepts: `Prompt` (text, plus a cancel switch) and `Clear`.
 | `snapshot` | no | new | conversation so far, plus the turn in progress |
 | `turn_start` | no | new | the prompt |
 | `text`, `tool_start`, `tool_end`, `notice`, `error`, `turn_end` | no | same as built | same data |
-| `ui/confirm`, `ui/select` (an extension's question, forwarded) | yes, up to 60 s | new | the question and its options |
 
 Every event also carries a `ts` timestamp. Commands: `prompt`, `command` (runs an extension's
 `/command`), `cancel`, `clear`, `quit`.
+
+### UI requests (v1.2–v1.3, not events)
+
+An extension asks runes, and runes forwards the request to the UI. Every UI implements all three,
+which is what lets one UI replace another.
+
+| Request | Waits for an answer? | UI shows | Answer |
+|---|---|---|---|
+| `ui/confirm` | yes, up to 60 s | a yes/no question | `ok: true` or `false` |
+| `ui/select` | yes, up to 60 s | a list to pick from | the choice, or `null` |
+| `ui/notify` | no | a short message | none |
 
 ### Designed for extensions (v1.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 

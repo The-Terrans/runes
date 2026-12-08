@@ -89,20 +89,21 @@ runes draws nothing.
 
 When the UI exits or disconnects, runes cancels any running turn, writes the session log, and exits.
 
-## Broadcast and ask
+## Events and UI requests
 
-Every message is one of two kinds.
+runes sends a UI two kinds of message.
 
 | Kind | Waits for a reply? | Examples | How often |
 |---|---|---|---|
-| **Broadcast** | never | each streamed word, tool started, tool finished, turn ended | hundreds per reply |
-| **Ask** | yes | an extension's "confirm?" or "pick one" forwarded to the UI | a few per session |
+| **Event** (broadcast) | never | each streamed word, tool started, tool finished, turn ended | hundreds per reply |
+| **UI request** | `ui/confirm` and `ui/select` do | an extension's "confirm?", "pick one", or a message to show | a few per session |
 
-A broadcast is like a TV signal: runes sends it and moves on. Nothing the UI says about it changes
+An event is like a TV signal: runes sends it and moves on. Nothing the UI says about it changes
 what runes does next, so there is nothing to wait for.
 
-An ask is like a referee review: the game pauses until there is an answer. Asks are rare and always
-have a timeout.
+A UI request is addressed to the UI and has a fixed meaning that every UI implements, so any UI
+can stand in for any other. `ui/confirm` and `ui/select` are like a referee review: the game pauses
+until there is an answer. They are rare and always have a timeout.
 
 ## Delivery: queue and writer
 
@@ -153,7 +154,8 @@ This is how a UI that crashed and restarted, or connected mid-turn, shows the fu
 ## Wire format
 
 Same as extensions: one JSON object per line, JSON-RPC 2.0 shape. Broadcasts are notifications
-(no `id`). Commands and asks are requests (with `id`) and get a reply.
+(no `id`). Commands, `ui/confirm`, and `ui/select` are requests (with `id`) and get a reply.
+`ui/notify` is a notification.
 
 Every broadcast carries `ts`, milliseconds since the Unix epoch, so UIs can show exact timers.
 
@@ -208,19 +210,28 @@ When the user types `/name args`, the UI looks for `name` in this order:
 The UI's own commands win a name clash. A UI should warn when an extension command is hidden by one
 of its own.
 
-## Asks (runes → UI)
+## UI requests (runes → UI)
 
-When an extension calls `ui/confirm`, `ui/select`, or `ui/notify`
-(see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md)), runes forwards it to the UI:
+These three are not events. When an extension calls `ui/confirm`, `ui/select`, or `ui/notify`
+(see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md)), runes forwards it to the UI. Every UI implements
+all three; that shared set is what lets one UI replace another.
 
-| Method | Params | UI replies |
-|---|---|---|
-| `ui/confirm` | `{"text": "...", "from": "guard"}` | `{"ok": true}` |
-| `ui/select` | `{"title": "...", "options": [...], "from": "..."}` | `{"choice": "..."}` or `{"choice": null}` |
-| `ui/notify` | `{"text": "...", "level": "info", "from": "..."}` | notification, no reply |
+| Method | Waits? | Params | UI replies |
+|---|---|---|---|
+| `ui/confirm` | yes, up to 60 s | `{"text": "...", "from": "guard"}` | `{"ok": true}` or `{"ok": false}` |
+| `ui/select` | yes, up to 60 s | `{"title": "...", "options": [...], "from": "..."}` | `{"choice": "..."}` or `{"choice": null}` |
+| `ui/notify` | no | `{"text": "...", "level": "info", "from": "..."}` | nothing; it is a notification |
 
-`from` is the extension's name, so the UI can show who is asking. If the UI doesn't answer within
-60 s, runes answers for it: `ok: false` and `choice: null`.
+`from` is the extension's name, so the UI can show who is asking.
+
+- **No answer in 60 s:** runes answers for the UI: `ok: false` and `choice: null`.
+- **A UI that can't show dialogs**, such as a script driving `runes --rpc`, answers `ok: false` or
+  `choice: null` right away instead of letting the question wait 60 s.
+- **Who does what:** runes carries the request, runs the timer, and sends `ui_prompt` to other
+  extensions. The UI only draws it and returns the answer.
+
+An extension can let the model ask questions too: it adds a tool, such as `ask_user`, that calls
+`ui/select` and returns the choice as the tool result. No new protocol is needed.
 
 ## Failure rules
 

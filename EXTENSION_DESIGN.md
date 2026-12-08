@@ -220,8 +220,8 @@ An extension may call these at any time, including while runes is waiting on its
 | `session/append` | `{"type": "...", "data": {...}}` | `{}` writes a custom entry to the session log |
 | `tools/execute` | `{"name": "read", "args": {...}}` | `{"ok": true, "content": "..."}` |
 
-The `ui/*` requests are forwarded to the connected UI as asks
-(see [UI_DESIGN.md](UI_DESIGN.md#asks-runes--ui)).
+The `ui/*` requests are not events. runes forwards them to the connected UI, which every UI
+implements (see [UI_DESIGN.md](UI_DESIGN.md#ui-requests-runes--ui)).
 
 `ui/confirm` and `ui/select` pause the `events` timeout while you answer, so a human is never timed
 out.
