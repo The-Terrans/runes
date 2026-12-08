@@ -1,0 +1,221 @@
+# UI design
+
+**Status: design only. Nothing here is implemented yet, except the in-process split described
+under "Today".**
+
+runes is a pure engine. It never draws anything. It broadcasts what happens (each streamed word,
+tool calls, turn start and end) and accepts commands (prompt, cancel). A UI is any program that
+reads the broadcast and sends commands.
+
+**runes has no built-in UI** (decided 2026-12-08). The terminal UI is a separate program,
+`runes-tui`, that connects like any other UI.
+
+## Goals
+
+- Any program can be the UI: a terminal UI, a web page, a desktop app, an editor panel. It can be
+  written in any language.
+- A slow, frozen, or crashed UI never slows down or stops the engine.
+- A UI that starts late or reconnects sees the whole conversation, not just what happens next.
+- `runes-tui` gets no special access. It uses the same protocol as any other UI, which also proves
+  the protocol is complete.
+
+## Non-goals
+
+- More than one UI at a time. Only one program can own the terminal.
+- UI-specific features in the engine: no layouts, colors, keybindings, or widgets in the protocol.
+- A built-in UI. The engine binary contains no drawing code.
+- A scripting-language terminal UI as the usual setup. That would bring back Node or Python, which
+  runes exists to avoid. `runes-tui` is written in Rust.
+
+## Today and the move
+
+The split already exists in-process:
+
+- `src/agent/` is the engine. It sends `Event`s on a channel and takes `Command`s.
+- `src/tui/` and `src/plain.rs` are UIs. They only use those events and commands.
+
+In v1.3 the boundary moves out of the process:
+
+1. The repo becomes a Cargo workspace with two binaries: `runes` (engine) and `runes-tui` (UI).
+2. `src/tui/` moves into `runes-tui` and talks to the engine through the socket, not channels.
+3. `src/plain.rs` is removed. Scripts and tests use `runes --rpc` instead.
+4. Both binaries are Rust, so the usual setup still needs no runtime.
+
+```sh
+cargo install --path runes          # the engine
+cargo install --path runes-tui      # the terminal UI
+```
+
+## Two ways to connect
+
+The messages are identical. Only who starts whom differs.
+
+| | You type | Who starts whom | Messages travel over |
+|---|---|---|---|
+| **UI extension** | `runes` | runes starts the UI from config | a Unix socket |
+| **RPC mode** | (the UI starts runes) | the UI runs `runes --rpc` | runes' stdin/stdout |
+
+**UI extension.** Set it in `~/.runes/config.json`:
+
+```json
+{
+  "ui": ["bun", "~/.runes/ui/my-ui.ts"]
+}
+```
+
+runes creates a socket at `~/.runes/run/<session-id>.sock`, starts the UI with the terminal
+(stdin, stdout, stderr) handed to it, and sets `RUNES_SOCKET` to the socket path. The UI draws on
+the terminal and talks to runes through the socket. A terminal UI needs stdin and stdout for the
+screen, which is why messages can't use them.
+
+`--ui <command>` overrides the config for one run, for example `runes --ui runes-tui`.
+
+If no UI is set and `--rpc` isn't used, runes starts nothing. It prints the config line to add and
+exits:
+
+```text
+runes: no UI configured. Add this to ~/.runes/config.json:
+  { "ui": ["runes-tui"] }
+or run `runes --ui runes-tui`.
+```
+
+**RPC mode.** For UIs that already exist before runes does, such as an editor panel or a web
+server. The UI starts `runes --rpc` as a child process and talks to it over its stdin and stdout.
+runes draws nothing.
+
+When the UI exits or disconnects, runes cancels any running turn, writes the session log, and exits.
+
+## Broadcast and ask
+
+Every message is one of two kinds.
+
+| Kind | Waits for a reply? | Examples | How often |
+|---|---|---|---|
+| **Broadcast** | never | each streamed word, tool started, tool finished, turn ended | hundreds per reply |
+| **Ask** | yes | an extension's "confirm?" or "pick one" forwarded to the UI | a few per session |
+
+A broadcast is like a TV signal: runes sends it and moves on. Nothing the UI says about it changes
+what runes does next, so there is nothing to wait for.
+
+An ask is like a referee review: the game pauses until there is an answer. Asks are rare and always
+have a timeout.
+
+## Delivery: queue and writer
+
+Writing straight into a pipe or socket can get stuck. It holds about 64 KB, and if the UI stops
+reading, the next write waits until there is room. If the engine did that write itself, a frozen
+UI would freeze the engine.
+
+So each connected UI gets a queue in memory and a writer task:
+
+1. **The engine adds a message** to the back of the queue. This takes microseconds and never waits.
+2. **The writer takes the front message** and writes it to the UI.
+3. **If the pipe is full, only the writer waits.** The engine keeps working.
+4. **Text is merged.** When the engine adds text and the last waiting message is also text, the two
+   become one. No words are lost; a slow UI gets them in bigger chunks.
+5. **Nothing else is dropped or merged.** Tool and turn events keep their order.
+6. **Frozen UIs are cut off.** If a queue passes 10 MB, the UI is disconnected and runes treats it
+   as gone (see above).
+
+Example: the UI freezes for a moment.
+
+| Time | Engine | Waiting in the queue | Writer |
+|---|---|---|---|
+| 0 ms | sends "Hel" | `"Hel"` | writes "Hel" to the UI |
+| 5 ms | (UI freezes) | | |
+| 10 ms | sends "lo" | `"lo"` | stuck: pipe full |
+| 20 ms | sends " world" | `"lo world"` (merged) | stuck |
+| 30 ms | starts tool `bash` | `"lo world"`, `tool_start` | stuck |
+| 40 ms | (UI recovers) | | writes both; the UI shows "Hello world", then the tool |
+
+### Why deltas, not snapshots
+
+Sending the full text so far each time ("Hel", "Hello", "Hello world") would make lost messages
+harmless, because the next one repairs them. But each snapshot repeats everything before it, so the
+cost grows with the square of the reply length: 1,000 pieces means about 500,000 words sent instead
+of 1,000. runes sends deltas live, and a snapshot only once, when a UI connects.
+
+## Catching up: snapshot, then live
+
+When a UI connects, runes sends:
+
+1. `hello`: session id, model, working directory, protocol version.
+2. `snapshot`: the conversation so far, the same messages as the session log, plus the reply and
+   tools in progress if a turn is running.
+3. Then live events, starting right after the snapshot. Nothing in between is missed.
+
+This is how a UI that crashed and restarted, or connected mid-turn, shows the full picture.
+
+## Wire format
+
+Same as extensions: one JSON object per line, JSON-RPC 2.0 shape. Broadcasts are notifications
+(no `id`). Commands and asks are requests (with `id`) and get a reply.
+
+Every broadcast carries `ts`, milliseconds since the Unix epoch, so UIs can show exact timers.
+
+## Broadcasts (runes → UI)
+
+Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...}}`.
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `hello` | `session_id`, `model`, `cwd`, `protocol` | first message after connecting |
+| `snapshot` | `messages`, `running` | conversation so far; `running` is the in-progress turn or `null` |
+| `turn_start` | `prompt` | a turn started |
+| `text` | `text` | the next piece of the reply |
+| `tool_start` | `id`, `name`, `args` | a tool started |
+| `tool_end` | `id`, `ok`, `summary` | a tool finished |
+| `notice` | `text` | information for the user |
+| `error` | `text` | something failed |
+| `turn_end` | `outcome`, `elapsed_ms` | `done`, `cancelled`, `step_limit`, or `failed` |
+
+```json
+{"jsonrpc":"2.0","method":"event","params":{"type":"turn_start","ts":1796629546000,"prompt":"fix the test"}}
+{"jsonrpc":"2.0","method":"event","params":{"type":"text","ts":1796629546410,"text":"Looking at "}}
+{"jsonrpc":"2.0","method":"event","params":{"type":"tool_start","ts":1796629546900,"id":"c1","name":"bash","args":{"command":"cargo test"}}}
+{"jsonrpc":"2.0","method":"event","params":{"type":"tool_end","ts":1796629549100,"id":"c1","ok":false,"summary":"exit 101"}}
+{"jsonrpc":"2.0","method":"event","params":{"type":"turn_end","ts":1796629550200,"outcome":"done","elapsed_ms":4200}}
+```
+
+## Commands (UI → runes)
+
+| Method | Params | Result |
+|---|---|---|
+| `prompt` | `{"text": "..."}` | `{}` once accepted; an error if a turn is already running |
+| `cancel` | `{}` | `{}`; the turn ends with `turn_end` / `cancelled` |
+| `clear` | `{}` | `{}`; an error while a turn is running |
+| `quit` | `{}` | `{}`; runes cancels, writes the log, and exits |
+
+These match the engine's existing commands, plus `quit`.
+
+## Asks (runes → UI)
+
+When an extension calls `ui/confirm`, `ui/select`, or `ui/notify`
+(see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md)), runes forwards it to the UI:
+
+| Method | Params | UI replies |
+|---|---|---|
+| `ui/confirm` | `{"text": "...", "from": "guard"}` | `{"ok": true}` |
+| `ui/select` | `{"title": "...", "options": [...], "from": "..."}` | `{"choice": "..."}` or `{"choice": null}` |
+| `ui/notify` | `{"text": "...", "level": "info", "from": "..."}` | notification, no reply |
+
+`from` is the extension's name, so the UI can show who is asking. If the UI doesn't answer within
+60 s, runes answers for it: `ok: false` and `choice: null`.
+
+## Failure rules
+
+| Situation | What runes does |
+|---|---|
+| UI stops reading | Its queue grows; text merges. At 10 MB, disconnect. |
+| UI disconnects or exits | Cancel the running turn, write the log, exit. |
+| UI sends invalid JSON | Log the line and ignore it. |
+| UI sends `prompt` during a turn | Reply with an error; the running turn is unaffected. |
+| Configured `ui` fails to start | Print the error and exit. Nothing has run yet, so nothing is lost. |
+
+## Open questions
+
+1. **Find `runes-tui` automatically?** When no UI is configured, runes could start `runes-tui` if
+   it's installed next to it. That saves one config line, but quietly makes it a default UI again.
+   This design says no: runes prints the config line instead.
+2. **Reconnecting.** This design exits when the UI disconnects. Keeping the engine alive so a UI can
+   reattach (like `tmux attach`) needs a way to find running sessions.

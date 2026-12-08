@@ -6,6 +6,10 @@ An extension is a separate program. runes starts it, and the two exchange JSON m
 extension's stdin and stdout. Extensions can watch what the agent does, block or change tool calls,
 and add slash commands and tools.
 
+Every UI, including the terminal UI `runes-tui`, is a special kind of extension, described in
+[UI_DESIGN.md](UI_DESIGN.md). runes has no built-in UI. Both use the same broadcast and delivery
+rules.
+
 ## Goals
 
 - Extensions can be written in any language: Python, TypeScript via `bun`, shell, Rust.
@@ -17,8 +21,8 @@ and add slash commands and tools.
 
 - Compatibility with Pi extensions or Pi's TypeScript types.
 - Loading extension code into the runes process (no WASM, Lua or embedded JS).
-- Hooks on things that happen hundreds of times per reply, like each streamed word. Asking an
-  extension every time would slow the reply down, so runes handles these itself.
+- Waiting on things that happen hundreds of times per reply, like each streamed word. Extensions
+  can receive every word, but only as a broadcast that runes never waits on (see "Broadcasts").
 - Per-project config. Everything lives in `~/.runes/` for now.
 
 ## Config
@@ -137,6 +141,30 @@ All events are sent as `{"method":"hook","params":{"event": <name>, "data": {...
 `session_start`, `session_end`, `turn_end` and `ui_prompt` are sent as **notifications** (no `id`),
 so runes never waits on them. The other three wait for a reply.
 
+### Broadcasts
+
+An extension can also subscribe to the live broadcast a UI gets, by listing these types in
+`events` during the handshake:
+
+| Event | Fields |
+|---|---|
+| `text` | `text`: the next piece of the reply |
+| `tool_start` | `id`, `name`, `args` |
+| `tool_end` | `id`, `ok`, `summary` |
+| `notice` | `text` |
+| `error` | `text` |
+
+These are notifications, and every one carries `ts` (milliseconds since the Unix epoch). runes
+never waits on them, so subscribing to `text` cannot slow a reply down. The fields match the UI
+broadcasts in [UI_DESIGN.md](UI_DESIGN.md#broadcasts-runes--ui).
+
+### Delivery
+
+Everything runes sends to an extension goes through that extension's own queue in memory, emptied
+into its pipe by a separate writer. The engine only adds to the queue, so a slow extension never
+stalls it. Waiting `text` pieces are merged; nothing else is merged or dropped. See
+[UI_DESIGN.md](UI_DESIGN.md#delivery-queue-and-writer) for the full rules.
+
 ### `tool_call`
 
 ```json
@@ -167,6 +195,9 @@ An extension may call these at any time, including while runes is waiting on its
 | `ui/notify` | `{"text": "...", "level": "info" \| "warn" \| "error"}` | `{}` |
 | `ui/confirm` | `{"text": "..."}` | `{"ok": true}` |
 | `ui/select` | `{"title": "...", "options": ["a", "b"]}` | `{"choice": "a"}` or `{"choice": null}` |
+
+The `ui/*` requests are forwarded to the connected UI as asks
+(see [UI_DESIGN.md](UI_DESIGN.md#asks-runes--ui)).
 | `session/append` | `{"type": "...", "data": {...}}` | `{}` writes a custom entry to the session log |
 | `tools/execute` | `{"name": "read", "args": {...}}` | `{"ok": true, "content": "..."}` |
 
@@ -194,6 +225,7 @@ calling extension's own, so an extension cannot loop on itself.
 | Invalid JSON on stdout | Log the line, ignore it. After 10 bad lines, disable. |
 | Reply with an unknown `id` | Log and ignore. |
 | Three timeouts in one session | Disable and warn. |
+| Its queue passes 10 MB (it stopped reading) | Disable and warn. |
 
 A disabled extension is never restarted during that session. Restart runes to retry.
 

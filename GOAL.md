@@ -13,7 +13,7 @@ Measured cost (fill in from your own machine before optimising further):
 
 | | Pi | target for `runes` |
 |---|---|---|
-| Install | node + node_modules | one ~3 MB binary |
+| Install | node + node_modules | two small Rust binaries: `runes` (engine) and `runes-tui` |
 | Cold start | 100–300 ms | < 10 ms |
 | Idle RAM | 80–150 MB | < 30 MB |
 | Dependencies | npm tree | 0 at runtime |
@@ -46,30 +46,79 @@ Writing these down so they stop eating weekends:
 
 ## Principles
 
-1. **Frequent work stays inside runes.** Things that happen hundreds of times per reply, like each
-   streamed word or token counting, are handled by runes itself. Asking an extension every time
-   would slow the reply down.
-2. **Extensions are subprocesses over stdio JSON-RPC.** Same transport as MCP, so one client covers
+1. **runes is a pure engine with no built-in UI.** It broadcasts what happens and takes commands.
+   Every UI is a separate program, including the terminal UI `runes-tui`. See [UI_DESIGN.md](UI_DESIGN.md).
+2. **Never wait on frequent events.** Each streamed word is broadcast to UIs and extensions without
+   waiting for a reply. Each receiver gets its own queue, so a slow one can't stall the engine.
+3. **Extensions are subprocesses over stdio JSON-RPC.** Same transport as MCP, so one client covers
    both. An extension can be written in any language, including TypeScript, and crashing one must
    not crash the session.
-3. **Small hook surface, chosen deliberately.** ~7 events, not Pi's 20+. Each new hook is a
+4. **Small hook surface, chosen deliberately.** ~7 events, not Pi's 20+. Each new hook is a
    permanent compatibility burden, so it has to earn its place.
-4. **Fail open, never hang.** Every extension hook gets a timeout. A dead extension gets disabled
+5. **Fail open, never hang.** Every extension hook gets a timeout. A dead extension gets disabled
    with one log line, not a stalled turn.
-5. **Tools are boring.** Exact-match edit that fails on ambiguity. `cwd`-scoped paths. Output
+6. **Tools are boring.** Exact-match edit that fails on ambiguity. `cwd`-scoped paths. Output
    truncated with a pointer to the rest.
-6. **The session log is the source of truth.** Append-only JSONL. The TUI is a view over it and
-   can be replaced without touching the agent loop.
+7. **The session log is the source of truth.** Append-only JSONL. A UI that connects late gets it
+   as a snapshot, then live events.
+
+## Events
+
+What runes reports while it works. Today's events are built; the rest are designed but not built.
+
+### Built (v1.1, `src/agent/mod.rs`)
+
+| Event | Waits for an answer? | Data | When |
+|---|---|---|---|
+| `Text` | no | text | each piece of the reply |
+| `ToolStart` | no | id, name, args | a tool starts |
+| `ToolEnd` | no | id, ok, summary | a tool finishes |
+| `Notice` | no | text | information, e.g. "skipped 2 tool calls" |
+| `Error` | no | text | something failed |
+| `TurnEnd` | no | elapsed, outcome | always last in a turn; outcome is `done`, `cancelled`, `step_limit`, or `failed` |
+
+Commands the engine accepts: `Prompt` (text, plus a cancel switch) and `Clear`.
+
+### Designed for UIs (v1.3, [UI_DESIGN.md](UI_DESIGN.md))
+
+| Event | Waits for an answer? | New? | Data |
+|---|---|---|---|
+| `hello` | no | new | session id, model, cwd, protocol version |
+| `snapshot` | no | new | conversation so far, plus the turn in progress |
+| `turn_start` | no | new | the prompt |
+| `text`, `tool_start`, `tool_end`, `notice`, `error`, `turn_end` | no | same as built | same data |
+| `ui/confirm`, `ui/select` (an extension's question, forwarded) | yes, up to 60 s | new | the question and its options |
+
+Every event also carries a `ts` timestamp. Commands: `prompt`, `cancel`, `clear`, `quit`.
+
+### Designed for extensions (v1.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
+
+| Event | Waits for an answer? | Extension can |
+|---|---|---|
+| `session_start` / `session_end` | no | set up / clean up |
+| `turn_start` | yes | add text to the model's instructions |
+| `turn_end` | no | react, e.g. send a notification |
+| `tool_call` | yes | allow, block, or change the args |
+| `tool_result` | yes | replace the output |
+| `ui_prompt` | no | react when runes waits for input |
+| `text`, `tool_start`, `tool_end`, `notice`, `error` | no | watch the live broadcast |
+
+### Gap between built and designed
+
+The engine doesn't send `turn_start`, `hello`, or `snapshot` yet, and events carry no timestamps.
+Today the TUI marks a turn's start itself when Enter is pressed.
 
 ## Milestones
 
 - [x] **v1** — SSE streaming, 4 tools (`read`/`write`/`edit`/`bash`), agent loop, JSONL sessions,
       resume, plain REPL
-- [ ] **v1.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
+- [x] **v1.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
 - [ ] **v1.2** — extension host: stdio JSON-RPC, 7 hooks, per-hook timeout, crash isolation
       (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
-- [ ] **v1.3** — compaction when the transcript passes a token budget
-- [ ] **v1.4** — second provider (native Anthropic `/v1/messages`)
+- [ ] **v1.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
+      plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
+- [ ] **v1.4** — compaction when the transcript passes a token budget
+- [ ] **v1.5** — second provider (native Anthropic `/v1/messages`)
 
 ## Drift signals
 
