@@ -6,9 +6,9 @@ An extension is a separate program. runes starts it, and the two exchange JSON m
 extension's stdin and stdout. Extensions can watch what the agent does, block or change tool calls,
 and add slash commands and tools.
 
-Every UI, including the terminal UI `runes-tui`, is a special kind of extension, described in
-[UI_DESIGN.md](UI_DESIGN.md). runes has no built-in UI. Both use the same broadcast and delivery
-rules.
+Extensions change what the agent does. They never draw: showing things is the job of the UI, a
+different part with its own design in [UI_DESIGN.md](UI_DESIGN.md). A UI is not an extension. The
+two share the same broadcast and delivery rules. See "Three parts" in [GOAL.md](GOAL.md).
 
 ## Goals
 
@@ -24,6 +24,9 @@ rules.
 - Waiting on things that happen hundreds of times per reply, like each streamed word. Extensions
   can receive every word, but only as a broadcast that runes never waits on (see "Broadcasts").
 - Per-project config. Everything lives in `~/.runes/` for now.
+- Drawing, layouts, or keyboard shortcuts. Those belong to the UI. Extensions can only ask the
+  user something through `ui/notify`, `ui/confirm`, and `ui/select`.
+- Display-only commands such as `/tree` or `/help`. The UI handles those itself.
 
 ## Config
 
@@ -43,7 +46,7 @@ Everything lives in `~/.runes/`:
 {
   "extensions": [
     { "name": "notify-done", "command": ["python3", "~/.runes/extensions/notify_done.py"] },
-    { "name": "guard",       "command": ["bun", "~/.runes/extensions/guard.ts"], "timeout_ms": 1000 },
+    { "name": "guard",       "command": ["bun", "~/.runes/extensions/guard.ts"], "timeouts": { "events": 1000 } },
     { "name": "old-thing",   "command": ["~/.runes/extensions/old"], "enabled": false }
   ],
   "mcp_servers": [
@@ -57,7 +60,7 @@ Everything lives in `~/.runes/`:
 | `name` | yes | Shown in logs and errors. Must be unique. |
 | `command` | yes | Program and arguments. `~` is expanded. No shell. |
 | `env` | no | Extra environment variables. |
-| `timeout_ms` | no | Per-event answer timeout. Default `3000`. |
+| `timeouts` | no | How long runes waits, in ms: `{"events": 3000, "tools": 120000, "commands": 120000}`. Set any subset. See "Timeouts and cancel". |
 | `enabled` | no | Default `true`. |
 
 Extensions load in the order they are listed. That order is also the order their hooks run in.
@@ -136,10 +139,29 @@ All events are sent as `{"method":"hook","params":{"event": <name>, "data": {...
 | `turn_end` | the agent has stopped, nothing left to do | `{}` | nothing |
 | `tool_call` | before a tool runs | see below | allow, block, or rewrite args |
 | `tool_result` | after a tool runs, before the model sees it | `{}` or `{"content": "..."}` | replaces the tool output |
-| `ui_prompt` | runes is waiting for user input | `{}` | nothing |
+| `ui_prompt` | runes shows a question dialog (`ui/confirm`, `ui/select`) and waits for the answer | `{}` | nothing |
 
 `session_start`, `session_end`, `turn_end` and `ui_prompt` are sent as **notifications** (no `id`),
 so runes never waits on them. The other three wait for a reply.
+
+### `ui_prompt`
+
+Fires when an extension's `ui/confirm` or `ui/select` puts a dialog in front of the user, and runes
+is paused until they answer. It is not sent for the normal prompt box between turns; that is
+`turn_end`.
+
+```json
+{"event":"ui_prompt","data":{"kind":"confirm","title":"Allow rm -rf build?","from":"guard"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `confirm` or `select` |
+| `title` | the question shown to the user |
+| `from` | name of the extension that asked |
+
+Typical use: send a desktop notification ("Waiting for your input") so a dialog doesn't sit unseen
+while the user is in another window. The extension that asked does not get its own `ui_prompt`.
 
 ### Broadcasts
 
@@ -195,36 +217,77 @@ An extension may call these at any time, including while runes is waiting on its
 | `ui/notify` | `{"text": "...", "level": "info" \| "warn" \| "error"}` | `{}` |
 | `ui/confirm` | `{"text": "..."}` | `{"ok": true}` |
 | `ui/select` | `{"title": "...", "options": ["a", "b"]}` | `{"choice": "a"}` or `{"choice": null}` |
-
-The `ui/*` requests are forwarded to the connected UI as asks
-(see [UI_DESIGN.md](UI_DESIGN.md#asks-runes--ui)).
 | `session/append` | `{"type": "...", "data": {...}}` | `{}` writes a custom entry to the session log |
 | `tools/execute` | `{"name": "read", "args": {...}}` | `{"ok": true, "content": "..."}` |
 
-`ui/confirm` and `ui/select` pause the hook timeout while you answer, so a human is never timed out.
+The `ui/*` requests are forwarded to the connected UI as asks
+(see [UI_DESIGN.md](UI_DESIGN.md#asks-runes--ui)).
+
+`ui/confirm` and `ui/select` pause the `events` timeout while you answer, so a human is never timed
+out.
 
 `tools/execute` runs through other extensions' `tool_call` and `tool_result` hooks, but **not** the
 calling extension's own, so an extension cannot loop on itself.
 
 ## Commands and tools added by extensions
 
-- **Commands.** `/deploy args` sends `{"method":"command","params":{"name":"deploy","args":"args"}}`.
-  The reply may contain `{"prompt": "..."}` to start a turn with that text.
+Both work the same way underneath: runes sends a request, the extension does the work, then replies.
+The difference is who starts it and who sees the result.
+
+| | Tool | `/command` |
+|---|---|---|
+| Started by | the model | the user, by typing it |
+| Arguments | JSON matching the tool's schema | the free text after the name |
+| Result goes to | the model, as a tool result | the user, or it starts a turn |
+
+- **Commands.** `/deploy staging` sends
+  `{"method":"command","params":{"name":"deploy","args":"staging"}}`. The reply can be:
+
+  | Reply | runes does |
+  |---|---|
+  | `{}` | nothing more |
+  | `{"text": "..."}` | passes the text to the UI to show |
+  | `{"prompt": "..."}` | starts a turn with that text, as if the user typed it |
+  | `{"text": "...", "prompt": "..."}` | shows the text, then starts the turn |
+
+  While a command runs, no prompt or other command can start, and the user can cancel it.
 - **Tools.** When the model calls `jira_search`, runes sends
   `{"method":"tool/execute","params":{"name":"jira_search","args":{...},"call_id":"..."}}`.
   The reply is `{"content": "..."}`. An `error` reply becomes a failed tool result.
 - Names that clash with built-ins or an earlier extension are rejected and logged.
-- Extension tools use `timeout_ms` from config, or 120 s if not set, not the 3 s hook timeout.
+- The commands of a disabled extension stop working and reply with an error naming the extension.
+
+## Timeouts and cancel
+
+| Key in `timeouts` | Default | Limits how long runes waits for |
+|---|---|---|
+| `events` | 3,000 ms | an answer to `turn_start`, `tool_call`, or `tool_result` |
+| `tools` | 120,000 ms | a tool the extension added |
+| `commands` | 120,000 ms | a `/command` the extension added |
+
+These are maximums. A command that answers in 5 ms is done in 5 ms.
+
+When runes stops waiting on a tool or command, because it timed out or the user cancelled, it tells
+the extension so it can stop its work:
+
+```json
+{"jsonrpc":"2.0","method":"cancel","params":{"id":12}}
+```
+
+`id` is the id of the request being abandoned. runes ignores any later reply to it. A timed-out tool
+becomes a failed tool result, and a timed-out command shows an error such as
+"/deploy didn't answer within 120 s". Event answers get no `cancel`; runes just moves on as the
+failure rules say.
 
 ## Failure rules
 
 | Situation | What runes does |
 |---|---|
-| Hook reply takes longer than `timeout_ms` | Treat as `{}` (allow). If `on_timeout` says `"block"` for that event, block instead. |
+| An event answer takes longer than `timeouts.events` | Treat as `{}` (allow). If `on_timeout` says `"block"` for that event, block instead. |
 | Process exits or the pipe closes | Disable for the rest of the session, show one warning line. |
 | Invalid JSON on stdout | Log the line, ignore it. After 10 bad lines, disable. |
 | Reply with an unknown `id` | Log and ignore. |
-| Three timeouts in one session | Disable and warn. |
+| Three `events` timeouts in one session | Disable and warn. Tool and command timeouts don't count: long work is expected there. |
 | Its queue passes 10 MB (it stopped reading) | Disable and warn. |
 
 A disabled extension is never restarted during that session. Restart runes to retry.
@@ -259,15 +322,16 @@ for line in sys.stdin:
 
 | Pi extension | In runes |
 |---|---|
-| `notify-done` | extension: `turn_end` |
-| `agent-timer` | extension: `turn_start` + `turn_end` + `session/append` (or built-in) |
-| `tool-timeout` | extension: `tool_call` + `ui_prompt` |
-| `plan-command`, `simplify`, `init` | built-in commands (mostly prompt text) |
-| `thinking-select` | built-in shortcut, part of the TUI |
+| `notify-done` | extension: `turn_end` (turn finished) + `ui_prompt` (a dialog is waiting) |
+| `agent-timer` | timer on screen: the UI. Saving times to the session log: extension (`turn_start` + `turn_end` + `session/append`) |
+| `tool-timeout` | extension: `turn_start` (adds a guideline) + `tool_call` (caps the timeout by rewriting args) |
+| `plan-command`, `simplify`, `init` | extension commands that reply with a `prompt` (mostly prompt text) |
+| `thinking-select` | a key in the UI; needs an engine command to change the thinking level (see open questions) |
 
 ## Open questions
 
-1. **Shortcuts.** Extensions cannot add keyboard shortcuts until the TUI exists (v1.1).
+1. **Thinking level.** Switching it, like Pi's `thinking-select`, needs an engine command that a UI
+   can send. Not designed yet.
 2. **Streaming tool output.** Extension tools return one final result. Progress updates can be
    added later as a `tool/progress` notification.
 3. **Per-project config.** Out of scope for now. If added, `./.runes/config.json` would append

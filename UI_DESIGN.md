@@ -10,6 +10,10 @@ reads the broadcast and sends commands.
 **runes has no built-in UI** (decided 2026-12-08). The terminal UI is a separate program,
 `runes-tui`, that connects like any other UI.
 
+**A UI is not an extension.** Extensions change what the agent does (block a tool, add a tool or a
+`/command`). A UI only shows things and sends the user's input. If a feature only changes what the
+user sees, it belongs in the UI. See "Three parts" in [GOAL.md](GOAL.md).
+
 ## Goals
 
 - Any program can be the UI: a terminal UI, a web page, a desktop app, an editor panel. It can be
@@ -52,10 +56,10 @@ The messages are identical. Only who starts whom differs.
 
 | | You type | Who starts whom | Messages travel over |
 |---|---|---|---|
-| **UI extension** | `runes` | runes starts the UI from config | a Unix socket |
+| **Started by runes** | `runes` | runes starts the UI from config | a Unix socket |
 | **RPC mode** | (the UI starts runes) | the UI runs `runes --rpc` | runes' stdin/stdout |
 
-**UI extension.** Set it in `~/.runes/config.json`:
+**Started by runes.** Set it in `~/.runes/config.json`:
 
 ```json
 {
@@ -159,7 +163,7 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `hello` | `session_id`, `model`, `cwd`, `protocol` | first message after connecting |
+| `hello` | `session_id`, `model`, `cwd`, `protocol`, `commands` | first message after connecting; `commands` lists the extensions' `/commands` as `{name, description, from}` |
 | `snapshot` | `messages`, `running` | conversation so far; `running` is the in-progress turn or `null` |
 | `turn_start` | `prompt` | a turn started |
 | `text` | `text` | the next piece of the reply |
@@ -181,12 +185,28 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 
 | Method | Params | Result |
 |---|---|---|
-| `prompt` | `{"text": "..."}` | `{}` once accepted; an error if a turn is already running |
-| `cancel` | `{}` | `{}`; the turn ends with `turn_end` / `cancelled` |
-| `clear` | `{}` | `{}`; an error while a turn is running |
+| `prompt` | `{"text": "..."}` | `{}` once accepted; an error if a turn or command is already running |
+| `command` | `{"name": "deploy", "args": "staging"}` | `{"text": "..."}` to show, or `{}`; if the extension asked for a turn, `turn_start` follows. An error if busy or unknown |
+| `cancel` | `{}` | `{}`; stops the running turn (it ends with `turn_end` / `cancelled`) or command |
+| `clear` | `{}` | `{}`; an error while a turn or command is running |
 | `quit` | `{}` | `{}`; runes cancels, writes the log, and exits |
 
-These match the engine's existing commands, plus `quit`.
+`prompt`, `cancel`, and `clear` match the engine's existing commands; `command` and `quit` are new.
+`command` runs an extension's `/command`; see
+[EXTENSION_DESIGN.md](EXTENSION_DESIGN.md#commands-and-tools-added-by-extensions).
+
+### Slash commands in a UI
+
+When the user types `/name args`, the UI looks for `name` in this order:
+
+1. **Its own commands**, like `/tree` or `/help`. These only change the display, so the engine never
+   sees them.
+2. **Engine commands**: `/clear` sends `clear`, `/quit` sends `quit`.
+3. **Extension commands** from the `commands` list in `hello`: sends `command`.
+4. **Not found**: the UI says so.
+
+The UI's own commands win a name clash. A UI should warn when an extension command is hidden by one
+of its own.
 
 ## Asks (runes → UI)
 
@@ -209,7 +229,7 @@ When an extension calls `ui/confirm`, `ui/select`, or `ui/notify`
 | UI stops reading | Its queue grows; text merges. At 10 MB, disconnect. |
 | UI disconnects or exits | Cancel the running turn, write the log, exit. |
 | UI sends invalid JSON | Log the line and ignore it. |
-| UI sends `prompt` during a turn | Reply with an error; the running turn is unaffected. |
+| UI sends `prompt`, `command`, or `clear` during a turn or command | Reply with an error; the running work is unaffected. |
 | Configured `ui` fails to start | Print the error and exit. Nothing has run yet, so nothing is lost. |
 
 ## Open questions

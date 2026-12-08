@@ -24,7 +24,7 @@ Honest caveat: model latency is 1–30 s per turn, so this is **not** about maki
 
 Done is a week where I never open `pi`. Concretely:
 
-1. Every behaviour I use Pi extensions for today exists here, as a built-in or an extension:
+1. Every behaviour I use Pi extensions for today exists here, in the engine, an extension, or the UI:
    session timer, done-notification, `/plan`, `/simplify`, `/init`, thinking-level toggle,
    tool timeouts.
 2. `runes` starts in under 10 ms and the release binary stays under 10 MB.
@@ -62,6 +62,29 @@ Writing these down so they stop eating weekends:
 7. **The session log is the source of truth.** Append-only JSONL. A UI that connects late gets it
    as a snapshot, then live events.
 
+## Three parts
+
+| Part | Job | Draws on screen? | Changes what the agent does? |
+|---|---|---|---|
+| **Engine** (`runes`) | runs the agent: model, tools, session log | no | it is the agent |
+| **Extension** | plugs into the engine: blocks or changes tools, adds tools and `/commands` | no | yes |
+| **UI** (`runes-tui`, web, IDE) | shows events, sends the user's input | yes | no, it only sends commands |
+
+One rule decides where a feature goes:
+
+- Does it change what the agent **does**? Engine or extension.
+- Does it only change what the user **sees**? UI.
+
+| Feature | Part |
+|---|---|
+| block `rm -rf`, a `jira_search` tool, `/deploy` | extension |
+| `/clear`, `/quit` | engine |
+| `/tree`, `/help`, a turn timer, keyboard shortcuts | UI |
+| desktop notification when a turn ends | extension (a side effect, not drawing) |
+
+A UI is not an extension: they connect differently and do different jobs. See
+[EXTENSION_DESIGN.md](EXTENSION_DESIGN.md) and [UI_DESIGN.md](UI_DESIGN.md).
+
 ## Events
 
 What runes reports while it works. Today's events are built; the rest are designed but not built.
@@ -83,13 +106,14 @@ Commands the engine accepts: `Prompt` (text, plus a cancel switch) and `Clear`.
 
 | Event | Waits for an answer? | New? | Data |
 |---|---|---|---|
-| `hello` | no | new | session id, model, cwd, protocol version |
+| `hello` | no | new | session id, model, cwd, protocol version, extension `/commands` |
 | `snapshot` | no | new | conversation so far, plus the turn in progress |
 | `turn_start` | no | new | the prompt |
 | `text`, `tool_start`, `tool_end`, `notice`, `error`, `turn_end` | no | same as built | same data |
 | `ui/confirm`, `ui/select` (an extension's question, forwarded) | yes, up to 60 s | new | the question and its options |
 
-Every event also carries a `ts` timestamp. Commands: `prompt`, `cancel`, `clear`, `quit`.
+Every event also carries a `ts` timestamp. Commands: `prompt`, `command` (runs an extension's
+`/command`), `cancel`, `clear`, `quit`.
 
 ### Designed for extensions (v1.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 
@@ -100,7 +124,7 @@ Every event also carries a `ts` timestamp. Commands: `prompt`, `cancel`, `clear`
 | `turn_end` | no | react, e.g. send a notification |
 | `tool_call` | yes | allow, block, or change the args |
 | `tool_result` | yes | replace the output |
-| `ui_prompt` | no | react when runes waits for input |
+| `ui_prompt` | no | react when a question dialog is waiting for the user's answer |
 | `text`, `tool_start`, `tool_end`, `notice`, `error` | no | watch the live broadcast |
 
 ### Gap between built and designed
@@ -113,7 +137,7 @@ Today the TUI marks a turn's start itself when Enter is pressed.
 - [x] **v1** — SSE streaming, 4 tools (`read`/`write`/`edit`/`bash`), agent loop, JSONL sessions,
       resume, plain REPL
 - [x] **v1.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
-- [ ] **v1.2** — extension host: stdio JSON-RPC, 7 hooks, per-hook timeout, crash isolation
+- [ ] **v1.2** — extension host: stdio JSON-RPC, 7 hooks, timeouts and cancel, crash isolation
       (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 - [ ] **v1.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
       plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
