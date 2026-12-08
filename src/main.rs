@@ -1,12 +1,40 @@
 mod agent;
+mod commands;
 mod config;
+mod plain;
 mod provider;
 mod session;
 mod tools;
-mod ui;
+mod tui;
+
+use std::io::IsTerminal;
+use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use tokio::io::AsyncBufReadExt;
+use tokio::sync::mpsc;
+
+/// What the front-ends show about this run.
+pub struct Info {
+    pub model: String,
+    pub base_url: String,
+    pub cwd: PathBuf,
+    pub session_id: String,
+    pub session_path: PathBuf,
+}
+
+impl Info {
+    /// The working directory with the home directory shortened to `~`.
+    pub fn short_cwd(&self) -> String {
+        let cwd = self.cwd.display().to_string();
+        match std::env::var("HOME") {
+            Ok(home) if !home.is_empty() && cwd.starts_with(&home) => {
+                format!("~{}", &cwd[home.len()..])
+            }
+            _ => cwd,
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -26,93 +54,60 @@ async fn main() -> Result<()> {
             "-m" | "--model" => cfg.model = value()?,
             "-r" | "--resume" => resume = Some(value()?),
             "-c" | "--continue" => cont = true,
-            "-C" | "--cwd" => cwd = std::path::PathBuf::from(value()?),
+            "-C" | "--cwd" => cwd = PathBuf::from(value()?),
             "-h" | "--help" => {
-                ui::help();
+                println!("{}", commands::HELP);
                 return Ok(());
             }
             other => anyhow::bail!("unknown argument `{other}` (try --help)"),
         }
     }
 
-    cfg.check();
+    let warning = cfg.warning();
     let cwd = std::fs::canonicalize(&cwd).with_context(|| format!("cwd {}", cwd.display()))?;
 
-    let (session, msgs) = if let Some(id) = resume {
-        session::Session::resume(&id).await?
-    } else if cont {
-        match session::Session::latest_id().await? {
-            Some(id) => session::Session::resume(&id).await?,
-            None => (
-                session::Session::create(&cfg.model, &cwd).await?,
-                Vec::new(),
-            ),
-        }
-    } else {
-        (
+    let resume = match (resume, cont) {
+        (Some(id), _) => Some(id),
+        (None, true) => session::Session::latest_id().await?,
+        (None, false) => None,
+    };
+    let (session, msgs) = match resume {
+        Some(id) => session::Session::resume(&id).await?,
+        None => (
             session::Session::create(&cfg.model, &cwd).await?,
             Vec::new(),
-        )
+        ),
     };
 
-    let resumed = !msgs.is_empty();
-    let mut agent = agent::Agent::new(cfg, msgs, cwd, session);
-    ui::banner(&agent.cfg, &agent.cwd, &agent.session);
-    if resumed {
-        let turns = agent.msgs.iter().filter(|m| m.role == provider::Role::User).count();
-        println!(
-            "{}",
-            ui::dim(&format!("  resumed: {turns} earlier messages"))
-        );
-    }
+    let info = Info {
+        model: cfg.model.clone(),
+        base_url: cfg.base_url.clone(),
+        cwd: cwd.clone(),
+        session_id: session.id.clone(),
+        session_path: session.path().to_path_buf(),
+    };
+    let history = msgs.clone();
 
-    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-    loop {
-        ui::prompt();
-        let Some(line) = lines.next_line().await? else {
-            println!();
-            break;
-        };
-        let line = line.trim().to_string();
-        if line.is_empty() {
-            continue;
-        }
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let (command_tx, command_rx) = mpsc::channel(8);
+    let agent = agent::Agent::new(cfg, msgs, cwd, session, event_tx);
+    let agent_task = tokio::spawn(agent::run(agent, command_rx));
 
-        if let Some(cmd) = line.strip_prefix('/') {
-            match cmd.split_whitespace().next().unwrap_or("") {
-                "quit" | "q" | "exit" => break,
-                "help" => ui::help(),
-                "tools" => {
-                    for spec in tools::specs() {
-                        println!(
-                            "  {} {}",
-                            ui::bold(&spec.function.name),
-                            ui::dim(&ui::clip(&spec.function.description, 90))
-                        );
-                    }
-                }
-                "session" => println!("  {}", agent.session.path().display()),
-                "clear" => {
-                    agent.msgs.clear();
-                    agent.msgs.push(provider::Msg::system(format!(
-                        "You are runes. Working directory: {}",
-                        agent.cwd.display()
-                    )));
-                    println!("{}", ui::dim("  cleared transcript (session log kept)"));
-                }
-                other => println!("{}", ui::dim(&format!("  unknown command /{other}"))),
-            }
-            continue;
-        }
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let result = if interactive {
+        tui::run(&info, &history, warning, command_tx, event_rx).await
+    } else {
+        let prompts = history
+            .iter()
+            .filter(|m| m.role == provider::Role::User)
+            .count();
+        plain::run(&info, prompts, warning, command_tx, event_rx).await
+    };
 
-        if let Err(e) = agent.turn(&line).await {
-            ui::error(&e);
-        }
-    }
+    // The front-end dropped its command sender, so the agent finishes its current
+    // command and exits. Don't wait forever on a tool that ignores cancellation.
+    let _ = tokio::time::timeout(Duration::from_secs(2), agent_task).await;
 
-    println!(
-        "{}",
-        ui::dim(&format!("  session {} · {}", agent.session.id, agent.session.path().display()))
-    );
-    Ok(())
+    println!("session {} · {}", info.session_id, info.session_path.display());
+    result
 }

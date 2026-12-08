@@ -100,41 +100,15 @@ pub struct FnDef {
     pub parameters: Value,
 }
 
-// -------------------------------------------------------------------- events
-
-#[derive(Debug)]
-pub enum Ev {
-    Text(String),
-    ToolStart { name: String, args: String },
-    ToolEnd { name: String, ok: bool, summary: String },
-}
-
-impl Ev {
-    pub fn tool_end(name: &str, result: &Result<String>) -> Self {
-        match result {
-            Ok(s) => Ev::ToolEnd {
-                name: name.into(),
-                ok: true,
-                summary: s.lines().next().unwrap_or("ok").chars().take(110).collect(),
-            },
-            Err(e) => Ev::ToolEnd {
-                name: name.into(),
-                ok: false,
-                summary: format!("{e:#}").chars().take(110).collect(),
-            },
-        }
-    }
-}
-
 // ------------------------------------------------------------------- runner
 
-/// Open one streamed completion, forwarding deltas as they arrive.
+/// Open one streamed completion, passing each text delta to `on_text` as it arrives.
 /// Returns the assistant's text and any tool calls it requested.
 pub async fn stream_chat(
     cfg: &Config,
     msgs: &[Msg],
     tools: &[ToolDef],
-    on: &mut dyn FnMut(Ev),
+    on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(String, Vec<ToolCall>)> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
@@ -180,7 +154,7 @@ pub async fn stream_chat(
                 let Some(data) = line.strip_prefix("data:") else {
                     continue; // comments, event:, id:
                 };
-                let done = apply_data(data.trim(), &mut acc, on)
+                let done = apply_data(data.trim(), &mut acc, on_text)
                     .with_context(|| format!("bad stream frame: {data}"))?;
                 if done {
                     break 'outer;
@@ -247,7 +221,7 @@ impl Accum {
 }
 
 /// Apply one SSE `data:` payload. Returns true on the `[DONE]` sentinel.
-pub fn apply_data(data: &str, acc: &mut Accum, on: &mut dyn FnMut(Ev)) -> Result<bool> {
+pub fn apply_data(data: &str, acc: &mut Accum, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<bool> {
     if data.is_empty() {
         return Ok(false);
     }
@@ -263,7 +237,7 @@ pub fn apply_data(data: &str, acc: &mut Accum, on: &mut dyn FnMut(Ev)) -> Result
         let delta = choice.delta;
         if let Some(text) = delta.content {
             if !text.is_empty() {
-                on(Ev::Text(text.clone()));
+                on_text(&text);
                 acc.text.push_str(&text);
             }
         }
@@ -327,7 +301,7 @@ struct FnDelta {
 mod tests {
     use super::*;
 
-    fn noop() -> impl FnMut(Ev) {
+    fn noop() -> impl FnMut(&str) {
         |_| {}
     }
 

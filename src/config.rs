@@ -21,13 +21,14 @@ impl Config {
         })
     }
 
-    /// Warn loudly when someone points at the public API without a key.
-    pub fn check(&self) {
-        if self.api_key.is_empty() && self.base_url.contains("api.openai.com") {
-            eprintln!(
-                "warning: no RUNES_API_KEY or OPENAI_API_KEY set; requests to {} will fail",
+    /// A warning to show when the public API is used without a key. The caller
+    /// decides where to show it, since the TUI owns the screen.
+    pub fn warning(&self) -> Option<String> {
+        (self.api_key.is_empty() && self.base_url.contains("api.openai.com")).then(|| {
+            format!(
+                "no RUNES_API_KEY or OPENAI_API_KEY set; requests to {} will fail",
                 self.base_url
-            );
-        }
+            )
+        })
     }
 }

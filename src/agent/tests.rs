@@ -1,0 +1,354 @@
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+use super::*;
+
+// ------------------------------------------------------------ fake provider
+
+/// One SSE frame, sent after `delay_ms`.
+struct Frame {
+    delay_ms: u64,
+    data: String,
+}
+
+fn text(s: &str) -> Frame {
+    frame(json!({"choices":[{"delta":{"content": s}}]}))
+}
+
+fn tool(index: usize, id: &str, name: &str, args: Value) -> Frame {
+    frame(json!({"choices":[{"delta":{"tool_calls":[
+        {"index": index, "id": id, "function": {"name": name, "arguments": args.to_string()}}
+    ]}}]}))
+}
+
+fn frame(v: Value) -> Frame {
+    Frame {
+        delay_ms: 0,
+        data: v.to_string(),
+    }
+}
+
+fn after(delay_ms: u64, f: Frame) -> Frame {
+    Frame { delay_ms, ..f }
+}
+
+/// Serves one scripted streaming reply per request, in order.
+/// Requests beyond the script get HTTP 500. Returns the base URL and every request body.
+async fn fake_provider(replies: Vec<Vec<Frame>>) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::new(Mutex::new(replies.into_iter()));
+
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let log = log.clone();
+            let reply = replies.lock().unwrap().next();
+            tokio::spawn(async move {
+                let body = read_body(&mut sock).await;
+                log.lock().unwrap().push(body);
+                let Some(frames) = reply else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nboom")
+                        .await;
+                    return;
+                };
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                if sock.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                for f in frames {
+                    tokio::time::sleep(Duration::from_millis(f.delay_ms)).await;
+                    let line = format!("data: {}\n\n", f.data);
+                    if sock.write_all(line.as_bytes()).await.is_err() {
+                        return; // client hung up (cancelled)
+                    }
+                }
+                let _ = sock.write_all(b"data: [DONE]\n\n").await;
+            });
+        }
+    });
+    (url, seen)
+}
+
+async fn read_body(sock: &mut tokio::net::TcpStream) -> Value {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = sock.read(&mut chunk).await.unwrap();
+        buf.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(end) = text.find("\r\n\r\n") {
+            let len: usize = text[..end]
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            if buf.len() >= end + 4 + len {
+                return serde_json::from_slice(&buf[end + 4..end + 4 + len]).unwrap();
+            }
+        }
+        if n == 0 {
+            panic!("connection closed before the request body arrived");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ harness
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("runes-agent-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>, PathBuf) {
+    let dir = tmp(name);
+    let cfg = Config {
+        base_url: url.into(),
+        api_key: String::new(),
+        model: "mock".into(),
+    };
+    let session = Session::create_in(&dir.join("sessions"), "mock", &dir)
+        .await
+        .unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
+    (Agent::new(cfg, Vec::new(), dir.clone(), session, tx), rx, dir)
+}
+
+fn never_cancel() -> watch::Receiver<bool> {
+    let (tx, rx) = watch::channel(false);
+    std::mem::forget(tx); // keep the channel open for the whole test
+    rx
+}
+
+fn drain(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
+    let mut out = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        out.push(ev);
+    }
+    out
+}
+
+fn outcome(events: &[Event]) -> Outcome {
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TurnEnd { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends.len(), 1, "expected exactly one TurnEnd: {events:?}");
+    assert!(
+        matches!(events.last(), Some(Event::TurnEnd { .. })),
+        "TurnEnd must be last: {events:?}"
+    );
+    ends[0]
+}
+
+/// Run a prompt and press "Esc" as soon as `trigger` matches an event.
+async fn prompt_then_cancel(
+    agent: &mut Agent,
+    rx: &mut mpsc::UnboundedReceiver<Event>,
+    input: &str,
+    trigger: impl Fn(&Event) -> bool,
+) -> (Vec<Event>, Duration) {
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let started = Instant::now();
+    let mut seen = Vec::new();
+    let watcher = async {
+        while let Some(ev) = rx.recv().await {
+            let hit = trigger(&ev);
+            seen.push(ev);
+            if hit {
+                cancel_tx.send(true).unwrap();
+                return;
+            }
+        }
+    };
+    tokio::join!(agent.prompt(input, cancel_rx), watcher);
+    let elapsed = started.elapsed();
+    seen.extend(drain(rx));
+    (seen, elapsed)
+}
+
+// -------------------------------------------------------------------- tests
+
+#[tokio::test]
+async fn streams_text_and_ends_once() {
+    let (url, _) = fake_provider(vec![vec![text("Hel"), text("lo")]]).await;
+    let (mut agent, mut rx, _) = agent(&url, "text").await;
+
+    agent.prompt("hi", never_cancel()).await;
+    let events = drain(&mut rx);
+
+    assert_eq!(events[0], Event::Text("Hel".into()));
+    assert_eq!(events[1], Event::Text("lo".into()));
+    assert_eq!(outcome(&events), Outcome::Done);
+    assert_eq!(agent.msgs.last().unwrap().content.as_deref(), Some("Hello"));
+}
+
+#[tokio::test]
+async fn runs_tools_and_sends_results_back() {
+    let (url, seen) = fake_provider(vec![
+        vec![tool(0, "call_1", "read", json!({"path": "note.txt"}))],
+        vec![text("done")],
+    ])
+    .await;
+    let (mut agent, mut rx, dir) = agent(&url, "tools").await;
+    std::fs::write(dir.join("note.txt"), "hello from disk\n").unwrap();
+
+    agent.prompt("read it", never_cancel()).await;
+    let events = drain(&mut rx);
+
+    assert!(events.contains(&Event::ToolStart {
+        id: "call_1".into(),
+        name: "read".into(),
+        args: r#"{"path":"note.txt"}"#.into(),
+    }));
+    assert!(events.iter().any(
+        |e| matches!(e, Event::ToolEnd { id, ok: true, .. } if id == "call_1")
+    ));
+    assert_eq!(outcome(&events), Outcome::Done);
+
+    let second = &seen.lock().unwrap()[1];
+    let tool_msg = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    assert_eq!(tool_msg["tool_call_id"], "call_1");
+    assert!(tool_msg["content"]
+        .as_str()
+        .unwrap()
+        .contains("hello from disk"));
+}
+
+#[tokio::test]
+async fn cancel_mid_stream_keeps_partial_text_and_next_turn_works() {
+    let (url, seen) = fake_provider(vec![
+        vec![text("Hel"), after(5_000, text("lo"))],
+        vec![text("second answer")],
+    ])
+    .await;
+    let (mut agent, mut rx, _) = agent(&url, "cancel-stream").await;
+
+    let (events, elapsed) =
+        prompt_then_cancel(&mut agent, &mut rx, "first", |e| matches!(e, Event::Text(_))).await;
+
+    assert_eq!(outcome(&events), Outcome::Cancelled);
+    assert!(elapsed < Duration::from_secs(2), "cancel took {elapsed:?}");
+    let last = agent.msgs.last().unwrap();
+    assert_eq!(last.role, Role::Assistant);
+    assert_eq!(
+        last.content.as_deref(),
+        Some("Hel\n\n[interrupted by the user]")
+    );
+
+    agent.prompt("second", never_cancel()).await;
+    assert_eq!(outcome(&drain(&mut rx)), Outcome::Done);
+
+    let roles: Vec<String> = seen.lock().unwrap()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+}
+
+#[tokio::test]
+async fn cancel_during_tool_answers_every_tool_call() {
+    let (url, _) = fake_provider(vec![vec![
+        tool(0, "call_1", "bash", json!({"command": "sleep 10"})),
+        tool(1, "call_2", "read", json!({"path": "x"})),
+    ]])
+    .await;
+    let (mut agent, mut rx, _) = agent(&url, "cancel-tool").await;
+
+    let (events, elapsed) = prompt_then_cancel(&mut agent, &mut rx, "go", |e| {
+        matches!(e, Event::ToolStart { .. })
+    })
+    .await;
+
+    assert_eq!(outcome(&events), Outcome::Cancelled);
+    assert!(elapsed < Duration::from_secs(2), "cancel took {elapsed:?}");
+    assert!(events.contains(&Event::ToolEnd {
+        id: "call_1".into(),
+        ok: false,
+        summary: "cancelled".into(),
+    }));
+
+    let tail: Vec<(Option<String>, String)> = agent.msgs[agent.msgs.len() - 2..]
+        .iter()
+        .map(|m| (m.tool_call_id.clone(), m.content.clone().unwrap()))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            (
+                Some("call_1".into()),
+                "Cancelled by the user while running.".into()
+            ),
+            (
+                Some("call_2".into()),
+                "Not run: the user cancelled the turn.".into()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn provider_error_ends_turn_as_failed() {
+    let (url, _) = fake_provider(vec![]).await;
+    let (mut agent, mut rx, _) = agent(&url, "error").await;
+
+    agent.prompt("hi", never_cancel()).await;
+    let events = drain(&mut rx);
+
+    assert!(
+        matches!(&events[0], Event::Error(e) if e.contains("500")),
+        "{events:?}"
+    );
+    assert_eq!(outcome(&events), Outcome::Failed);
+}
+
+#[test]
+fn dangling_tool_calls_get_results_in_place() {
+    let call = |id: &str| ToolCall {
+        id: id.into(),
+        kind: "function".into(),
+        function: provider::Function {
+            name: "bash".into(),
+            arguments: "{}".into(),
+        },
+    };
+    let mut msgs = vec![
+        Msg::user("go"),
+        Msg {
+            role: Role::Assistant,
+            content: None,
+            tool_calls: Some(vec![call("a"), call("b")]),
+            tool_call_id: None,
+        },
+        Msg::tool("a", "done"),
+        Msg::user("next"),
+    ];
+
+    assert_eq!(close_dangling_tool_calls(&mut msgs), 1);
+    assert_eq!(msgs[3].tool_call_id.as_deref(), Some("b"));
+    assert_eq!(msgs[4].content.as_deref(), Some("next"));
+
+    // Already valid: nothing changes.
+    assert_eq!(close_dangling_tool_calls(&mut msgs), 0);
+    assert_eq!(msgs.len(), 5);
+}

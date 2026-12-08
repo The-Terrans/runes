@@ -19,8 +19,12 @@ fn dir() -> PathBuf {
 
 impl Session {
     pub async fn create(model: &str, cwd: &Path) -> Result<Self> {
-        let d = dir();
-        tokio::fs::create_dir_all(&d).await?;
+        Self::create_in(&dir(), model, cwd).await
+    }
+
+    /// Like `create`, but in an explicit directory. Lets tests stay out of `~/.runes`.
+    pub async fn create_in(d: &Path, model: &str, cwd: &Path) -> Result<Self> {
+        tokio::fs::create_dir_all(d).await?;
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs()

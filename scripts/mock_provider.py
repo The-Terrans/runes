@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Minimal OpenAI-compatible mock: first call asks for a tool, second answers."""
-import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+"""Minimal OpenAI-compatible mock for trying runes without an API key.
 
-STATE = {"n": 0}
+Reply depends on the last message:
+- a tool result         -> a short text answer about it
+- a prompt with "slow"  -> a long answer, one word every 0.2 s (for testing Esc)
+- any other prompt      -> a `read Cargo.toml` tool call
+"""
+import json
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class H(BaseHTTPRequestHandler):
@@ -14,8 +19,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        STATE["n"] += 1
-        saw_tool_result = any(m.get("role") == "tool" for m in body["messages"])
+        last = body["messages"][-1]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -26,18 +30,26 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
             self.wfile.flush()
 
-        if not saw_tool_result:
-            for frag in ['{"path":', '"Cargo.toml"}']:
-                send({"choices": [{"delta": {"tool_calls": [
-                    {"index": 0, "id": "call_a", "function": {"name": "read", "arguments": frag}}]}}]})
-        else:
-            tool = [m for m in body["messages"] if m.get("role") == "tool"][0]["content"]
-            name = "runes" if 'name = "runes"' in tool else "unknown"
-            for word in f"Tool said the package is {name}. Done.".split(" "):
+        def say(text, delay=0.0):
+            for word in text.split(" "):
                 send({"choices": [{"delta": {"content": word + " "}}]})
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+                time.sleep(delay)
+
+        try:
+            if last.get("role") == "tool":
+                name = "runes" if 'name = "runes"' in last["content"] else "unknown"
+                say(f"Tool said the package is {name}. Done.")
+            elif "slow" in (last.get("content") or ""):
+                say(" ".join(f"word{i}" for i in range(1, 61)), delay=0.2)
+            else:
+                for frag in ['{"path":', '"Cargo.toml"}']:
+                    send({"choices": [{"delta": {"tool_calls": [
+                        {"index": 0, "id": "call_a", "function": {"name": "read", "arguments": frag}}]}}]})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client cancelled mid-stream
         self.close_connection = True
 
 
-HTTPServer(("127.0.0.1", 8799), H).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", 8799), H).serve_forever()

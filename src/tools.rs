@@ -218,23 +218,29 @@ async fn bash(args: &Value, cwd: &Path) -> Result<String> {
             .unwrap_or(120_000),
     );
 
-    let mut child = tokio::process::Command::new("sh");
-    child
-        .arg("-c")
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c")
         .arg(command)
         .current_dir(cwd)
         .kill_on_drop(true)
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // Own process group, so a timeout or cancel can kill everything `sh` started.
+    #[cfg(unix)]
+    cmd.process_group(0);
 
-    let run = async {
-        let out = child.output().await.context("spawning bash")?;
-        Ok::<_, anyhow::Error>(out)
-    };
+    let child = cmd.spawn().context("spawning sh")?;
+    let mut group = KillGroup(child.id());
 
-    let out = match tokio::time::timeout(timeout, run).await {
-        Ok(res) => res?,
+    // If this future is dropped (the turn was cancelled), `group` is dropped too
+    // and takes the whole process tree down with it.
+    let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(res) => res.context("waiting for sh")?,
         Err(_) => bail!("command timed out after {:?}: {command}", timeout),
     };
+    // Finished normally: leave anything it deliberately backgrounded alone.
+    group.disarm();
 
     let mut text = String::new();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -260,6 +266,27 @@ async fn bash(args: &Value, cwd: &Path) -> Result<String> {
         text = format!("exit {code}\n{text}");
     }
     Ok(truncate_bytes(&text, MAX_BASH_BYTES))
+}
+
+/// Kills a process group on drop unless disarmed.
+struct KillGroup(Option<u32>);
+
+impl KillGroup {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
+            // SAFETY: kill(2) with a negative pid signals the process group; no memory is touched.
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -356,6 +383,47 @@ mod tests {
         let out = bash(&json!({"command":"echo hi; exit 3"}), &dir).await.unwrap();
         assert!(out.starts_with("exit 3"), "{out}");
         assert!(out.contains("hi"), "{out}");
+    }
+
+    /// True while `pid` exists and is not a zombie.
+    #[cfg(target_os = "linux")]
+    fn alive(pid: i32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => false,
+            Ok(stat) => stat
+                .rsplit_once(") ")
+                .map(|(_, rest)| !rest.starts_with('Z'))
+                .unwrap_or(false),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_bash_kills_background_children() {
+        let dir = tmp("kill");
+        let pidfile = dir.join("pid");
+        let _ = std::fs::remove_file(&pidfile);
+        let command = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+
+        // Simulates Esc: the bash future is dropped while the command is running.
+        let args = json!({ "command": command });
+        let run = bash(&args, &dir);
+        assert!(tokio::time::timeout(Duration::from_millis(300), run)
+            .await
+            .is_err());
+
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for _ in 0..50 {
+            if !alive(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("background `sleep` (pid {pid}) survived cancellation");
     }
 
     #[tokio::test]
