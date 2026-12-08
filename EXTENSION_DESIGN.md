@@ -1,6 +1,8 @@
 # Extension design
 
-**Status: design only. Planned for v1.2. Nothing here is implemented yet.**
+**Status: implemented in v1.2** (`src/ext/`), except MCP servers. The few places where the
+build had to pick something the design left open are listed under
+"Implementation notes (v1.2)" at the end. Working examples: `examples/extensions/`.
 
 An extension is a separate program. runes starts it, and the two exchange JSON messages over the
 extension's stdin and stdout. Extensions can watch what the agent does, block or change tool calls,
@@ -16,6 +18,7 @@ two share the same broadcast and delivery rules. See "Three parts" in [GOAL.md](
 - A crashed or stuck extension never takes down or stalls a session.
 - The hook surface stays small. Every event is a permanent promise, so each one has to earn its place.
 - One client in runes handles both extensions and MCP servers, because both use the same transport.
+  (v1.2 builds the extension side only; `mcp_servers` is read past and ignored.)
 
 ## Non-goals
 
@@ -34,7 +37,7 @@ Everything lives in `~/.runes/`:
 
 ```
 ~/.runes/
-├── config.json         extensions and MCP servers
+├── config.json         extensions (and, later, MCP servers)
 ├── extensions/         suggested home for extension scripts (not required)
 ├── logs/<name>.log     each extension's stderr
 └── sessions/           session logs (already implemented)
@@ -64,6 +67,11 @@ Everything lives in `~/.runes/`:
 | `enabled` | no | Default `true`. |
 
 Extensions load in the order they are listed. That order is also the order their hooks run in.
+
+`mcp_servers` is not read in v1.2: the key is ignored, so a config can already list servers.
+Names must be letters, digits, `-`, `_` or `.`, because each one becomes a log file name. An entry
+with a bad or repeated name, or an empty `command`, is skipped with one error line. A config file
+that isn't valid JSON starts no extensions and shows why. No config file means no extensions.
 
 JSON is used because runes already depends on `serde_json`, session logs are JSON, and the protocol
 is JSON. That means one format everywhere and no new dependency. The cost is no comments; use
@@ -113,6 +121,7 @@ Extension → runes:
 
 ```json
 {"jsonrpc":"2.0","id":0,"result":{
+  "protocol": 1,
   "events": ["tool_call", "turn_end"],
   "on_timeout": { "tool_call": "block" },
   "commands": [
@@ -125,7 +134,8 @@ Extension → runes:
 }}
 ```
 
-If the reply's `protocol` does not match, runes disables the extension and logs why.
+The reply must contain `"protocol": 1`. If it is missing or different, runes disables the extension
+and logs why. Unknown names in `events` are logged and ignored.
 
 ## Events (runes → extension)
 
@@ -143,6 +153,18 @@ All events are sent as `{"method":"hook","params":{"event": <name>, "data": {...
 
 `session_start`, `session_end`, `turn_end` and `ui_prompt` are sent as **notifications** (no `id`),
 so runes never waits on them. The other three wait for a reply.
+
+Every event's `data` also carries `ts` (milliseconds since the Unix epoch).
+
+| Event | `data` |
+|---|---|
+| `session_start` | `session_id`, `cwd`, `model` |
+| `session_end` | `session_id` |
+| `turn_start` | `prompt` |
+| `turn_end` | `outcome` (`done`, `cancelled`, `step_limit`, `failed`), `elapsed_ms` |
+| `tool_call` | `call_id`, `name`, `args` |
+| `tool_result` | `call_id`, `name`, `args`, `ok`, `content` |
+| `ui_prompt` | `kind`, `title`, `from` (below) |
 
 ### `ui_prompt`
 
@@ -184,7 +206,9 @@ broadcasts in [UI_DESIGN.md](UI_DESIGN.md#broadcasts-runes--ui).
 
 Everything runes sends to an extension goes through that extension's own queue in memory, emptied
 into its pipe by a separate writer. The engine only adds to the queue, so a slow extension never
-stalls it. Waiting `text` pieces are merged; nothing else is merged or dropped. See
+stalls it. Waiting `text` pieces are merged, keeping the `ts` of the first piece; nothing else is
+merged or dropped. The 10 MB limit counts everything not yet written, including the message the
+writer is stuck on. See
 [UI_DESIGN.md](UI_DESIGN.md#delivery-queue-and-writer) for the full rules.
 
 ### `tool_call`
@@ -200,6 +224,9 @@ Replies:
 {"action":"block","reason":"rm -rf needs approval"}    // the model gets the reason as the tool result
 {"action":"rewrite","args":{"command":"rm -r build"}}  // run with these args instead
 ```
+
+A blocked call's tool result is `Blocked by extension <name>: <reason>`. A rewrite shows a notice
+such as "guard changed the bash arguments".
 
 ### How several extensions combine
 
@@ -224,10 +251,22 @@ The `ui/*` requests are not events. runes forwards them to the connected UI, whi
 implements (see [UI_DESIGN.md](UI_DESIGN.md#ui-requests-runes--ui)).
 
 `ui/confirm` and `ui/select` pause the `events` timeout while you answer, so a human is never timed
-out.
+out. If no UI is listening, or the UI can't show dialogs (plain mode), the answer is
+`{"ok": false}` / `{"choice": null}` at once. A `ui/select` answer that isn't one of the offered
+options becomes `null`.
+
+`session/append` writes this line to the session log. Resume reads only `message` lines, so custom
+entries never reach the model:
+
+```json
+{"type":"custom","from":"agent-timer","custom_type":"turn_time","data":{"ms":4200},"ts":1796629550200}
+```
 
 `tools/execute` runs through other extensions' `tool_call` and `tool_result` hooks, but **not** the
-calling extension's own, so an extension cannot loop on itself.
+calling extension's own, so an extension cannot loop on itself. It can run built-in tools and other
+extensions' tools, but not its own (that is an error: call it directly). Its result is
+`{"ok": false, "content": "Blocked by extension ..."}` when a hook blocks it. These runs are not
+shown to the UI and not written to the session log.
 
 ## Commands and tools added by extensions
 
@@ -284,6 +323,7 @@ failure rules say.
 | Situation | What runes does |
 |---|---|
 | An event answer takes longer than `timeouts.events` | Treat as `{}` (allow). If `on_timeout` says `"block"` for that event, block instead. |
+| The extension crashes, or replies with an error, while runes waits on an event answer | Same as a timeout: allow, or block if `on_timeout` says so. |
 | Process exits or the pipe closes | Disable for the rest of the session, show one warning line. |
 | Invalid JSON on stdout | Log the line, ignore it. After 10 bad lines, disable. |
 | Reply with an unknown `id` | Log and ignore. |
@@ -295,9 +335,18 @@ A disabled extension is never restarted during that session. Restart runes to re
 Default is fail open (allow). A safety extension, such as one that blocks `rm -rf`, should set
 `"on_timeout": {"tool_call": "block"}` so a hang blocks the tool instead of silently letting it run.
 
+What `"block"` means for each waiting event:
+
+| Event | `on_timeout: "block"` does |
+|---|---|
+| `tool_call` | the tool doesn't run; the model gets `Blocked by extension <name>: ...` |
+| `tool_result` | the model gets `Output withheld by extension <name>: ...` instead of the output |
+| `turn_start` | the turn ends as `failed` before the model is called |
+
 ## Example extension
 
-`~/.runes/extensions/notify_done.py`: sends a desktop notification when a turn ends.
+`~/.runes/extensions/notify_done.py`: sends a desktop notification when a turn ends. Fuller
+versions of this and of an `rm -rf` guard are in `examples/extensions/`.
 
 ```python
 #!/usr/bin/env python3
@@ -311,7 +360,7 @@ for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "initialize":
-        send({"id": msg["id"], "result": {"events": ["turn_end"]}})
+        send({"id": msg["id"], "result": {"protocol": 1, "events": ["turn_end"]}})
     elif method == "hook" and msg["params"]["event"] == "turn_end":
         subprocess.run(["notify-send", "runes", "Turn finished"])
     elif method == "shutdown":
@@ -336,3 +385,25 @@ for line in sys.stdin:
    added later as a `tool/progress` notification.
 3. **Per-project config.** Out of scope for now. If added, `./.runes/config.json` would append
    extensions to the global list.
+
+## Implementation notes (v1.2)
+
+Where the build had to choose something this design didn't say. None of these change a rule
+above.
+
+- **Handshakes run in the background.** The UI appears at once; the first prompt or command waits
+  until every handshake has finished or hit its 5 s limit. Tools and commands are then accepted in
+  config order, so "an earlier extension" always means earlier in the config.
+- **Name clashes** are also shown as one notice line each, not only logged. Built-in commands are
+  `quit`, `q`, `exit`, `help`, `tools`, `session`, `clear`. Tool names must match
+  `[A-Za-z0-9_-]{1,64}` (what model APIs accept).
+- **`tool_start` comes before the `tool_call` chain**, with the model's original args. A rewrite is
+  reported as a notice; a block as a failed `tool_end`.
+- **A command that crashes its extension** fails with "/name: extension X stopped before
+  answering". Later calls say "/name is unavailable: extension X is disabled".
+- **In-process UI (until v1.3).** The TUI and plain mode get the UI protocol as Rust types:
+  `Event::Commands` stands in for `hello.commands`, `Event::UiRequest` / `Command::Answer` for
+  `ui/confirm` and `ui/select`, `Event::Notify` for `ui/notify`, and `Command::Run` (with a reply
+  channel) for the `command` request.
+- **Extension processes** inherit runes' environment plus `env`. If runes dies without shutting
+  down (killed, crashed), nothing kills them, but their stdin closes: exit on EOF.
