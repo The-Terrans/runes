@@ -1,0 +1,124 @@
+//! What the engine reports (`Event`) and what it accepts (`Command`).
+//! Shaped to map onto the v1.3 UI protocol in UI_DESIGN.md.
+
+use std::time::Duration;
+
+use tokio::sync::{oneshot, watch};
+
+/// What the agent reports while it works.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A turn started: from a prompt, or from a `/command` whose reply had a `prompt`.
+    TurnStart {
+        prompt: String,
+    },
+    Text(String),
+    ToolStart {
+        id: String,
+        name: String,
+        args: String,
+    },
+    ToolEnd {
+        id: String,
+        ok: bool,
+        summary: String,
+    },
+    Notice(String),
+    Error(String),
+    /// Sent exactly once per turn, after every other event for that turn.
+    TurnEnd { elapsed: Duration, outcome: Outcome },
+    /// The extensions' `/commands`, sent once their handshakes finish.
+    /// Stand-in for v1.3's `hello.commands`.
+    Commands(Vec<CommandInfo>),
+    /// `ui/confirm` or `ui/select` from an extension. Answer with `Command::Answer`
+    /// and the same `id`; runes answers for the UI after 60 s.
+    UiRequest {
+        id: u64,
+        from: String,
+        request: UiRequest,
+    },
+    /// `ui/notify` from an extension. Needs no answer.
+    Notify {
+        from: String,
+        level: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    Done,
+    Cancelled,
+    StepLimit,
+    Failed,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Done => "done",
+            Outcome::Cancelled => "cancelled",
+            Outcome::StepLimit => "step_limit",
+            Outcome::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandInfo {
+    pub name: String,
+    pub description: String,
+    /// The extension that added it.
+    pub from: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiRequest {
+    Confirm { text: String },
+    Select { title: String, options: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiReply {
+    Confirm(bool),
+    Select(Option<String>),
+}
+
+impl UiRequest {
+    /// The answer when nobody answers, or the UI can't show dialogs.
+    pub fn no_answer(&self) -> UiReply {
+        match self {
+            UiRequest::Confirm { .. } => UiReply::Confirm(false),
+            UiRequest::Select { .. } => UiReply::Select(None),
+        }
+    }
+}
+
+/// The engine's answer to `Command::Run`, sent once the extension has replied.
+#[derive(Debug, PartialEq)]
+pub struct RunReply {
+    /// Text for the UI to show.
+    pub text: Option<String>,
+    /// A turn follows, ending with `TurnEnd`.
+    pub turn: bool,
+}
+
+pub enum Command {
+    /// Run one turn. Sending `true` on the paired `watch::Sender` cancels it.
+    Prompt {
+        text: String,
+        cancel: watch::Receiver<bool>,
+    },
+    /// Run an extension's `/command`. `reply` gets an error, or what the extension
+    /// said. The cancel switch stops the command and any turn it starts.
+    Run {
+        name: String,
+        args: String,
+        cancel: watch::Receiver<bool>,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    },
+    /// The UI's answer to `Event::UiRequest`.
+    Answer { id: u64, reply: UiReply },
+    /// Drop the conversation and start over. The session log is kept.
+    Clear,
+}

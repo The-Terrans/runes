@@ -1,5 +1,6 @@
 //! TUI state and key handling. No terminal I/O here, so it is unit-testable.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -7,7 +8,7 @@ use serde_json::Value;
 
 use super::input::Editor;
 use super::wrap::sanitize;
-use crate::agent::{Event, Outcome};
+use crate::agent::{CommandInfo, Event, Outcome, UiReply, UiRequest};
 use crate::commands::{self, Slash};
 use crate::provider::{Msg, Role};
 
@@ -22,6 +23,8 @@ pub enum Entry {
     Notice(String),
     Error(String),
     TurnEnd(String),
+    /// A question from an extension.
+    Question(String),
 }
 
 pub enum ToolState {
@@ -38,6 +41,19 @@ pub enum Action {
     Cancel,
     Quit,
     Slash(Slash),
+    /// Run an extension's `/command`.
+    Run { name: String, args: String },
+    /// Answer the extension question with this id.
+    Answer { id: u64, reply: UiReply },
+}
+
+/// An extension question waiting for the user.
+pub struct Pending {
+    pub id: u64,
+    pub from: String,
+    pub request: UiRequest,
+    /// Highlighted option of a `Select`.
+    pub selected: usize,
 }
 
 pub struct Scroll {
@@ -58,6 +74,10 @@ pub struct App {
     pub busy: Option<Instant>,
     /// One-line hint shown in the footer until the next key press.
     pub flash: Option<String>,
+    /// Extension questions, oldest first. The first one takes the keyboard.
+    pub pending: VecDeque<Pending>,
+    /// Extension `/commands`, from `Event::Commands`.
+    pub commands: Vec<CommandInfo>,
 }
 
 impl App {
@@ -73,6 +93,8 @@ impl App {
             },
             busy: None,
             flash: None,
+            pending: VecDeque::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -124,6 +146,29 @@ impl App {
     /// Apply one agent event to the transcript.
     pub fn apply(&mut self, ev: Event) {
         match ev {
+            // A `/command` can start a turn; a typed prompt already marked us busy.
+            Event::TurnStart { .. } => {
+                self.busy.get_or_insert_with(Instant::now);
+            }
+            Event::Commands(list) => self.commands = list,
+            Event::UiRequest { id, from, request } => {
+                self.entries.push(Entry::Question(question_text(&from, &request)));
+                self.pending.push_back(Pending {
+                    id,
+                    from,
+                    request,
+                    selected: 0,
+                });
+                self.scroll.follow = true;
+            }
+            Event::Notify { from, level, text } => {
+                let line = sanitize(&format!("{from}: {text}"));
+                self.entries.push(if level == "error" {
+                    Entry::Error(line)
+                } else {
+                    Entry::Notice(line)
+                });
+            }
             Event::Text(t) => {
                 let t = sanitize(&t);
                 match self.entries.last_mut() {
@@ -165,6 +210,24 @@ impl App {
         }
     }
 
+    /// The engine answered a `/command`. If no turn follows, we're idle again.
+    pub fn command_done(&mut self, result: Result<crate::agent::RunReply, String>) {
+        match result {
+            Err(e) => {
+                self.entries.push(Entry::Error(sanitize(&e)));
+                self.busy = None;
+            }
+            Ok(r) => {
+                if let Some(text) = r.text {
+                    self.entries.push(Entry::Notice(sanitize(&text)));
+                }
+                if !r.turn {
+                    self.busy = None;
+                }
+            }
+        }
+    }
+
     pub fn start_turn(&mut self, text: String) {
         self.entries.push(Entry::User(text));
         self.busy = Some(Instant::now());
@@ -173,6 +236,9 @@ impl App {
 
     pub fn key(&mut self, key: KeyEvent) -> Action {
         self.flash = None;
+        if let Some(action) = self.question_key(key) {
+            return action;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -231,6 +297,19 @@ impl App {
             return Action::None;
         }
         if let Some(cmd) = commands::parse(self.editor.text()) {
+            if let Slash::Unknown(name) = &cmd {
+                if self.commands.iter().any(|c| &c.name == name) {
+                    if self.busy.is_some() {
+                        self.flash = Some("still working · Esc to stop, or wait".into());
+                        return Action::None;
+                    }
+                    let line = self.editor.take();
+                    return Action::Run {
+                        name: name.clone(),
+                        args: commands::args(&line).to_string(),
+                    };
+                }
+            }
             if cmd == Slash::Clear && self.busy.is_some() {
                 self.flash = Some("can't /clear while working · Esc to stop first".into());
                 return Action::None;
@@ -243,6 +322,52 @@ impl App {
             return Action::None;
         }
         Action::Submit(self.editor.take().trim().to_string())
+    }
+
+    /// Keys while an extension question is open. `None` lets the key through:
+    /// Ctrl+C and Ctrl+D keep working; everything else answers or is ignored.
+    fn question_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let q = self.pending.front_mut()?;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+        let reply = match &q.request {
+            UiRequest::Confirm { .. } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => UiReply::Confirm(true),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => UiReply::Confirm(false),
+                _ => return Some(Action::None),
+            },
+            UiRequest::Select { options, .. } => match key.code {
+                KeyCode::Up => {
+                    q.selected = q.selected.saturating_sub(1);
+                    return Some(Action::None);
+                }
+                KeyCode::Down => {
+                    q.selected = (q.selected + 1).min(options.len().saturating_sub(1));
+                    return Some(Action::None);
+                }
+                KeyCode::Enter => UiReply::Select(options.get(q.selected).cloned()),
+                KeyCode::Char(c @ '1'..='9') => {
+                    let i = c as usize - '1' as usize;
+                    match options.get(i) {
+                        Some(o) => UiReply::Select(Some(o.clone())),
+                        None => return Some(Action::None),
+                    }
+                }
+                KeyCode::Esc => UiReply::Select(None),
+                _ => return Some(Action::None),
+            },
+        };
+        let q = self.pending.pop_front()?;
+        let said = match &reply {
+            UiReply::Confirm(true) => "yes".to_string(),
+            UiReply::Confirm(false) => "no".to_string(),
+            UiReply::Select(Some(c)) => c.clone(),
+            UiReply::Select(None) => "nothing".to_string(),
+        };
+        self.entries
+            .push(Entry::Notice(sanitize(&format!("you answered {}: {said}", q.from))));
+        Some(Action::Answer { id: q.id, reply })
     }
 
     fn page(&self) -> usize {
@@ -308,6 +433,20 @@ fn first_line(s: &str) -> String {
         .unwrap_or("")
         .trim()
         .to_string()
+}
+
+fn question_text(from: &str, request: &UiRequest) -> String {
+    let text = match request {
+        UiRequest::Confirm { text } => format!("{from} asks: {text}"),
+        UiRequest::Select { title, options } => {
+            let mut s = format!("{from} asks: {title}");
+            for (i, o) in options.iter().enumerate() {
+                s.push_str(&format!("\n  {}. {o}", i + 1));
+            }
+            s
+        }
+    };
+    sanitize(&text)
 }
 
 fn turn_summary(elapsed: Duration, outcome: Outcome) -> String {

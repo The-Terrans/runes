@@ -1,10 +1,12 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
+
 
 // ------------------------------------------------------------ fake provider
 
@@ -121,7 +123,8 @@ async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>,
         .await
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
-    (Agent::new(cfg, Vec::new(), dir.clone(), session, tx), rx, dir)
+    let host = Host::empty(tx);
+    (Agent::new(cfg, Vec::new(), dir.clone(), session, host), rx, dir)
 }
 
 fn never_cancel() -> watch::Receiver<bool> {
@@ -190,8 +193,9 @@ async fn streams_text_and_ends_once() {
     agent.prompt("hi", never_cancel()).await;
     let events = drain(&mut rx);
 
-    assert_eq!(events[0], Event::Text("Hel".into()));
-    assert_eq!(events[1], Event::Text("lo".into()));
+    assert_eq!(events[0], Event::TurnStart { prompt: "hi".into() });
+    assert_eq!(events[1], Event::Text("Hel".into()));
+    assert_eq!(events[2], Event::Text("lo".into()));
     assert_eq!(outcome(&events), Outcome::Done);
     assert_eq!(agent.msgs.last().unwrap().content.as_deref(), Some("Hello"));
 }
@@ -316,7 +320,7 @@ async fn provider_error_ends_turn_as_failed() {
     let events = drain(&mut rx);
 
     assert!(
-        matches!(&events[0], Event::Error(e) if e.contains("500")),
+        matches!(&events[1], Event::Error(e) if e.contains("500")),
         "{events:?}"
     );
     assert_eq!(outcome(&events), Outcome::Failed);

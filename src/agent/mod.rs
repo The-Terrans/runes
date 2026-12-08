@@ -1,94 +1,100 @@
 //! The agent loop. Runs in its own task, takes commands, and reports `Event`s.
 //! It never prints: the TUI and the plain REPL decide how events look.
 
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::future::Future;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Instant;
 
-use anyhow::{anyhow, Result};
-use tokio::sync::{mpsc, watch};
+use anyhow::Result;
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::Config;
+use crate::ext::{Decision, Host};
 use crate::provider::{self, Msg, Role, ToolCall};
 use crate::session::Session;
 use crate::tools;
 
+mod protocol;
 #[cfg(test)]
 mod tests;
+
+pub use protocol::*;
 
 const MAX_STEPS: usize = 40;
 const CONTEXT_WARN_TOKENS: usize = 120_000;
 const SUMMARY_CHARS: usize = 110;
-
-/// What the agent reports while it works.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    Text(String),
-    ToolStart {
-        id: String,
-        name: String,
-        args: String,
-    },
-    ToolEnd {
-        id: String,
-        ok: bool,
-        summary: String,
-    },
-    Notice(String),
-    Error(String),
-    /// Sent exactly once per prompt, after every other event for that prompt.
-    TurnEnd { elapsed: Duration, outcome: Outcome },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Outcome {
-    Done,
-    Cancelled,
-    StepLimit,
-    Failed,
-}
-
-pub enum Command {
-    /// Run one turn. Sending `true` on the paired `watch::Sender` cancels it.
-    Prompt {
-        text: String,
-        cancel: watch::Receiver<bool>,
-    },
-    /// Drop the conversation and start over. The session log is kept.
-    Clear,
-}
 
 pub struct Agent {
     cfg: Config,
     msgs: Vec<Msg>,
     cwd: PathBuf,
     session: Session,
-    events: mpsc::UnboundedSender<Event>,
+    host: Arc<Host>,
 }
 
-/// Process commands until every sender is dropped.
+/// Process commands until every sender is dropped. While a prompt or `/command`
+/// runs, UI answers are still delivered; other commands wait their turn.
 pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
-    while let Some(cmd) = commands.recv().await {
-        match cmd {
-            Command::Prompt { text, cancel } => agent.prompt(&text, cancel).await,
-            Command::Clear => agent.clear(),
+    let host = agent.host.clone();
+    let mut backlog = VecDeque::new();
+    let mut open = true;
+    loop {
+        let cmd = match backlog.pop_front() {
+            Some(c) => c,
+            None => match commands.recv().await {
+                Some(c) => c,
+                None => break,
+            },
+        };
+        let agent = &mut agent;
+        let mut work: Pin<Box<dyn Future<Output = ()> + Send + '_>> = match cmd {
+            Command::Answer { id, reply } => {
+                host.answer(id, reply);
+                continue;
+            }
+            Command::Clear => {
+                agent.clear();
+                continue;
+            }
+            Command::Prompt { text, cancel } => {
+                Box::pin(async move { agent.prompt(&text, cancel).await })
+            }
+            Command::Run {
+                name,
+                args,
+                cancel,
+                reply,
+            } => Box::pin(agent.command(name, args, cancel, reply)),
+        };
+        loop {
+            tokio::select! {
+                _ = &mut work => break,
+                cmd = commands.recv(), if open => match cmd {
+                    Some(Command::Answer { id, reply }) => host.answer(id, reply),
+                    Some(other) => backlog.push_back(other),
+                    None => open = false,
+                },
+            }
+        }
+        if !open && backlog.is_empty() {
+            break;
         }
     }
 }
 
 impl Agent {
-    pub fn new(
-        cfg: Config,
-        mut msgs: Vec<Msg>,
-        cwd: PathBuf,
-        session: Session,
-        events: mpsc::UnboundedSender<Event>,
-    ) -> Self {
+    pub fn new(cfg: Config, mut msgs: Vec<Msg>, cwd: PathBuf, session: Session, host: Arc<Host>) -> Self {
         if msgs.is_empty() {
             msgs.push(Msg::system(system_prompt(&cwd)));
         }
         let repaired = close_dangling_tool_calls(&mut msgs);
         if repaired > 0 {
-            let _ = events.send(Event::Notice(format!(
+            host.emit(Event::Notice(format!(
                 "{repaired} tool call(s) from the previous run never finished; marked as interrupted"
             )));
         }
@@ -97,14 +103,18 @@ impl Agent {
             msgs,
             cwd,
             session,
-            events,
+            host,
         }
     }
 
     /// Run one user prompt to completion, cancellation, or failure.
     /// Always ends with exactly one `Event::TurnEnd`.
     pub async fn prompt(&mut self, input: &str, cancel: watch::Receiver<bool>) {
+        self.host.ready().await;
         let started = Instant::now();
+        self.emit(Event::TurnStart {
+            prompt: input.to_string(),
+        });
         let outcome = match self.turn(input, cancel).await {
             Ok(outcome) => outcome,
             Err(e) => {
@@ -112,10 +122,39 @@ impl Agent {
                 Outcome::Failed
             }
         };
-        self.emit(Event::TurnEnd {
-            elapsed: started.elapsed(),
-            outcome,
-        });
+        let elapsed = started.elapsed();
+        self.emit(Event::TurnEnd { elapsed, outcome });
+        self.host.turn_end(outcome, elapsed);
+    }
+
+    /// Run an extension's `/command`. If its reply has a `prompt`, run that as a turn.
+    pub async fn command(
+        &mut self,
+        name: String,
+        args: String,
+        mut cancel: watch::Receiver<bool>,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    ) {
+        self.host.ready().await;
+        let result = tokio::select! {
+            biased;
+            _ = cancelled(&mut cancel) => Err(format!("/{name} cancelled")),
+            r = self.host.run_command(&name, &args) => r.map_err(|e| format!("{e:#}")),
+        };
+        match result {
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
+            Ok(r) => {
+                let _ = reply.send(Ok(RunReply {
+                    text: r.text,
+                    turn: r.prompt.is_some(),
+                }));
+                if let Some(prompt) = r.prompt {
+                    self.prompt(&prompt, cancel).await;
+                }
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -124,7 +163,13 @@ impl Agent {
 
     async fn turn(&mut self, input: &str, mut cancel: watch::Receiver<bool>) -> Result<Outcome> {
         self.push(Msg::user(input)).await;
-        let specs = tools::specs();
+        let context = tokio::select! {
+            biased;
+            _ = cancelled(&mut cancel) => return Ok(Outcome::Cancelled),
+            c = self.host.turn_start(input) => c?,
+        };
+        let mut specs = tools::specs();
+        specs.extend(self.host.tool_specs());
 
         for step in 0..MAX_STEPS {
             if is_cancelled(&cancel) {
@@ -140,15 +185,16 @@ impl Agent {
 
             let mut partial = String::new();
             let streamed = {
-                let events = self.events.clone();
+                let host = self.host.clone();
                 let mut on_text = |t: &str| {
                     partial.push_str(t);
-                    let _ = events.send(Event::Text(t.to_string()));
+                    host.emit(Event::Text(t.to_string()));
                 };
+                let msgs = with_context(&self.msgs, context.as_deref());
                 tokio::select! {
                     biased;
                     _ = cancelled(&mut cancel) => None,
-                    r = provider::stream_chat(&self.cfg, &self.msgs, &specs, &mut on_text) => Some(r),
+                    r = provider::stream_chat(&self.cfg, &msgs, &specs, &mut on_text) => Some(r),
                 }
             };
 
@@ -196,47 +242,28 @@ impl Agent {
 
     /// Run one tool call and record its result. Returns false if it was cancelled.
     async fn run_tool(&mut self, call: &ToolCall, cancel: &mut watch::Receiver<bool>) -> bool {
-        let name = call.function.name.clone();
         self.emit(Event::ToolStart {
             id: call.id.clone(),
-            name: name.clone(),
+            name: call.function.name.clone(),
             args: call.function.arguments.clone(),
         });
 
-        let result = match serde_json::from_str::<serde_json::Value>(&call.function.arguments) {
-            Err(e) => Err(anyhow!(
-                "invalid JSON arguments for {name}: {e}\nraw: {}",
-                call.function.arguments
-            )),
-            Ok(args) => {
-                let ran = tokio::select! {
-                    biased;
-                    _ = cancelled(cancel) => None,
-                    r = tools::run(&name, &args, &self.cwd) => Some(r),
-                };
-                match ran {
-                    Some(r) => r,
-                    None => {
-                        self.emit(Event::ToolEnd {
-                            id: call.id.clone(),
-                            ok: false,
-                            summary: "cancelled".into(),
-                        });
-                        self.push(Msg::tool(&call.id, "Cancelled by the user while running."))
-                            .await;
-                        return false;
-                    }
-                }
-            }
+        let ran = tokio::select! {
+            biased;
+            _ = cancelled(cancel) => None,
+            r = self.call_tool(call) => Some(r),
+        };
+        let Some((ok, summary, body)) = ran else {
+            self.emit(Event::ToolEnd {
+                id: call.id.clone(),
+                ok: false,
+                summary: "cancelled".into(),
+            });
+            self.push(Msg::tool(&call.id, "Cancelled by the user while running."))
+                .await;
+            return false;
         };
 
-        let (ok, summary, body) = match result {
-            Ok(out) => (true, first_line(&out), out),
-            Err(e) => {
-                let msg = format!("{e:#}");
-                (false, first_line(&msg), format!("Error: {msg}"))
-            }
-        };
         self.emit(Event::ToolEnd {
             id: call.id.clone(),
             ok,
@@ -244,6 +271,45 @@ impl Agent {
         });
         self.push(Msg::tool(&call.id, body)).await;
         true
+    }
+
+    /// Extension hooks around one tool run. Returns `(ok, summary, body for the model)`.
+    async fn call_tool(&self, call: &ToolCall) -> (bool, String, String) {
+        let name = &call.function.name;
+        let args = match serde_json::from_str::<Value>(&call.function.arguments) {
+            Ok(args) => args,
+            Err(e) => {
+                let msg = format!(
+                    "invalid JSON arguments for {name}: {e}\nraw: {}",
+                    call.function.arguments
+                );
+                return (false, first_line(&msg), format!("Error: {msg}"));
+            }
+        };
+
+        let args = match self.host.tool_call(&call.id, name, args, None).await {
+            Decision::Block { by, reason } => {
+                let msg = format!("Blocked by extension {by}: {reason}");
+                return (false, first_line(&msg), msg);
+            }
+            Decision::Allow { args, rewritten_by } => {
+                for by in rewritten_by {
+                    self.emit(Event::Notice(format!("{by} changed the {name} arguments")));
+                }
+                args
+            }
+        };
+
+        let (ok, body) = match self.host.execute(name, &args, &call.id, &self.cwd).await {
+            Ok(out) => (true, out),
+            Err(e) => (false, format!("Error: {e:#}")),
+        };
+        let (ok, body) = self
+            .host
+            .tool_result(&call.id, name, &args, ok, body, None)
+            .await;
+        let summary = first_line(body.strip_prefix("Error: ").unwrap_or(&body));
+        (ok, summary, body)
     }
 
     async fn skip(&mut self, calls: &[ToolCall]) {
@@ -265,7 +331,7 @@ impl Agent {
 
     fn emit(&self, ev: Event) {
         // The front-end may already be gone during shutdown; nothing to do then.
-        let _ = self.events.send(ev);
+        self.host.emit(ev);
     }
 
     async fn push(&mut self, m: Msg) {
@@ -274,6 +340,30 @@ impl Agent {
         }
         self.msgs.push(m);
     }
+}
+
+impl Drop for Agent {
+    /// Lets the UI see its event channel close when the engine stops.
+    fn drop(&mut self) {
+        self.host.detach();
+    }
+}
+
+/// The transcript as the model sees it this turn: extension `turn_start` context is
+/// appended to the system prompt, never saved.
+fn with_context<'a>(msgs: &'a [Msg], context: Option<&str>) -> Cow<'a, [Msg]> {
+    let Some(context) = context else {
+        return Cow::Borrowed(msgs);
+    };
+    let mut out = msgs.to_vec();
+    match out.first_mut() {
+        Some(first) if first.role == Role::System => {
+            let base = first.content.take().unwrap_or_default();
+            first.content = Some(format!("{base}\n\n{context}"));
+        }
+        _ => out.insert(0, Msg::system(context)),
+    }
+    Cow::Owned(out)
 }
 
 fn is_cancelled(cancel: &watch::Receiver<bool>) -> bool {

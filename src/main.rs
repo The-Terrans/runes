@@ -1,6 +1,7 @@
 mod agent;
 mod commands;
 mod config;
+mod ext;
 mod plain;
 mod provider;
 mod session;
@@ -90,7 +91,15 @@ async fn main() -> Result<()> {
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::channel(8);
-    let agent = agent::Agent::new(cfg, msgs, cwd, session, event_tx);
+    let ctx = ext::Ctx {
+        session_id: info.session_id.clone(),
+        session_path: info.session_path.clone(),
+        cwd: cwd.clone(),
+        model: info.model.clone(),
+    };
+    // No config file: an empty host, nothing started.
+    let host = ext::Host::load(&ext::runes_dir(), ctx, event_tx);
+    let agent = agent::Agent::new(cfg, msgs, cwd, session, host.clone());
     let agent_task = tokio::spawn(agent::run(agent, command_rx));
 
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -107,6 +116,7 @@ async fn main() -> Result<()> {
     // The front-end dropped its command sender, so the agent finishes its current
     // command and exits. Don't wait forever on a tool that ignores cancellation.
     let _ = tokio::time::timeout(Duration::from_secs(2), agent_task).await;
+    host.shutdown().await;
 
     println!("session {} · {}", info.session_id, info.session_path.display());
     result

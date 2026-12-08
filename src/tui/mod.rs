@@ -14,10 +14,10 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::DefaultTerminal;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::agent::{Command, Event};
-use crate::commands::{Slash, HELP};
+use crate::agent::{Command, Event, RunReply};
+use crate::commands::{self, Slash};
 use crate::provider::Msg;
 use crate::tools;
 use crate::Info;
@@ -53,6 +53,8 @@ pub async fn run(
 struct Turn {
     cancel: Option<watch::Sender<bool>>,
     quit_by: Option<Instant>,
+    /// The engine's answer to a running `/command`.
+    command: Option<oneshot::Receiver<Result<RunReply, String>>>,
 }
 
 async fn event_loop(
@@ -67,6 +69,7 @@ async fn event_loop(
     let mut turn = Turn {
         cancel: None,
         quit_by: None,
+        command: None,
     };
     let mut agent_alive = true;
 
@@ -102,6 +105,14 @@ async fn event_loop(
                 Some(_) => {} // resize, focus: the redraw at the top of the loop handles it
                 None => return Ok(()), // terminal input is gone
             },
+            r = async { turn.command.as_mut().unwrap().await }, if turn.command.is_some() => {
+                turn.command = None;
+                let r = r.unwrap_or_else(|_| Err("the agent stopped".into()));
+                if !matches!(r, Ok(RunReply { turn: true, .. })) {
+                    turn.cancel = None;
+                }
+                app.command_done(r);
+            }
             _ = tick.tick() => {}
         }
     }
@@ -136,6 +147,31 @@ async fn act(
             }
             turn.cancel = Some(tx);
         }
+        Action::Run { name, args } => {
+            let (tx, rx) = watch::channel(false);
+            let (reply_tx, reply_rx) = oneshot::channel();
+            let line = if args.is_empty() { format!("/{name}") } else { format!("/{name} {args}") };
+            app.start_turn(line);
+            let sent = commands
+                .send(Command::Run {
+                    name,
+                    args,
+                    cancel: rx,
+                    reply: reply_tx,
+                })
+                .await;
+            if sent.is_err() {
+                app.agent_gone();
+                return;
+            }
+            turn.cancel = Some(tx);
+            turn.command = Some(reply_rx);
+        }
+        Action::Answer { id, reply } => {
+            if commands.send(Command::Answer { id, reply }).await.is_err() {
+                app.agent_gone();
+            }
+        }
         Action::Cancel => {
             if let Some(tx) = &turn.cancel {
                 let _ = tx.send(true);
@@ -145,7 +181,14 @@ async fn act(
         Action::Quit => quit(app, turn),
         Action::Slash(cmd) => match cmd {
             Slash::Quit => quit(app, turn),
-            Slash::Help => app.entries.push(Entry::Notice(HELP.into())),
+            Slash::Help => {
+                let extra: Vec<(String, String)> = app
+                    .commands
+                    .iter()
+                    .map(|c| (c.name.clone(), format!("{} ({})", c.description, c.from)))
+                    .collect();
+                app.entries.push(Entry::Notice(commands::help(&extra)));
+            }
             Slash::Tools => {
                 let list = tools::specs()
                     .into_iter()

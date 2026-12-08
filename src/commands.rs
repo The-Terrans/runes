@@ -10,12 +10,20 @@ pub enum Slash {
     Unknown(String),
 }
 
+/// Names the front-ends handle themselves. Extensions can't register these.
+pub const BUILTIN: &[&str] = &["quit", "q", "exit", "help", "tools", "session", "clear"];
+
+/// A valid command name: what `parse` accepts after the slash.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// Parse `/name args`. Returns `None` for anything that isn't a command,
 /// including paths like `/tmp/x is broken`, which go to the model as a prompt.
 pub fn parse(line: &str) -> Option<Slash> {
     let rest = line.trim().strip_prefix('/')?;
     let name = rest.split_whitespace().next().unwrap_or("");
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if !valid_name(name) {
         return None;
     }
     Some(match name {
@@ -26,6 +34,26 @@ pub fn parse(line: &str) -> Option<Slash> {
         "clear" => Slash::Clear,
         other => Slash::Unknown(other.to_string()),
     })
+}
+
+/// The text after `/name`, trimmed. Empty when there is none.
+pub fn args(line: &str) -> &str {
+    let rest = line.trim().trim_start_matches('/');
+    rest.split_once(char::is_whitespace)
+        .map(|(_, a)| a.trim())
+        .unwrap_or("")
+}
+
+/// `HELP` plus the commands extensions added, as `(name, description)`.
+pub fn help(extra: &[(String, String)]) -> String {
+    let mut out = HELP.to_string();
+    if !extra.is_empty() {
+        out.push_str("\nextension commands:");
+        for (name, desc) in extra {
+            out.push_str(&format!("\n  /{name}  {desc}"));
+        }
+    }
+    out
 }
 
 pub const HELP: &str = "runes — a small coding agent
@@ -74,5 +102,11 @@ mod tests {
         assert_eq!(parse("/tmp/x is broken"), None);
         assert_eq!(parse("fix /help"), None);
         assert_eq!(parse("/"), None);
+    }
+
+    #[test]
+    fn args_follow_the_name() {
+        assert_eq!(args("/deploy  now please "), "now please");
+        assert_eq!(args("/deploy"), "");
     }
 }

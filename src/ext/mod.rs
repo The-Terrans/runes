@@ -1,0 +1,321 @@
+//! The extension host: starts extension processes, sends them events, combines
+//! their hook answers, and serves their requests.
+//!
+//! The engine talks to extensions only through `Host`. With no config file the host
+//! is empty and every call returns at once.
+
+mod config;
+mod conn;
+mod hooks;
+mod queue;
+mod requests;
+mod spec;
+mod tools;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::agent::{Event, Outcome, UiReply, UiRequest};
+pub use config::runes_dir;
+use conn::{Ext, Fail, Wait};
+use spec::Spec;
+pub use hooks::Decision;
+use tools::{register, Registry};
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+/// How long `ui/confirm` and `ui/select` wait before runes answers "no" for the UI.
+const UI_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const PROTOCOL: u64 = 1;
+
+/// What extensions are told about this session.
+#[derive(Clone, Default)]
+pub struct Ctx {
+    pub session_id: String,
+    pub session_path: PathBuf,
+    pub cwd: PathBuf,
+    pub model: String,
+}
+pub struct Host {
+    exts: Vec<Arc<Ext>>,
+    ctx: Ctx,
+    /// Cleared when the engine stops, so the UI sees its event channel close.
+    events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
+    registry: OnceLock<Registry>,
+    ready: watch::Sender<bool>,
+    ui_requests: Mutex<HashMap<u64, oneshot::Sender<UiReply>>>,
+    next_ui_request: AtomicU64,
+    next_call: AtomicU64,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl Host {
+    /// A host with no extensions.
+    pub fn empty(events: mpsc::UnboundedSender<Event>) -> Arc<Host> {
+        Arc::new(Self::new(Vec::new(), Ctx::default(), events))
+    }
+
+    fn new(exts: Vec<Arc<Ext>>, ctx: Ctx, events: mpsc::UnboundedSender<Event>) -> Host {
+        let ready = watch::channel(exts.is_empty()).0;
+        Host {
+            exts,
+            ctx,
+            events: Mutex::new(Some(events)),
+            registry: OnceLock::new(),
+            ready,
+            ui_requests: Mutex::new(HashMap::new()),
+            next_ui_request: AtomicU64::new(1),
+            next_call: AtomicU64::new(1),
+        }
+    }
+
+    /// Read `<runes_dir>/config.json` and start every enabled extension. Handshakes run
+    /// in the background; `ready()` resolves once they have all finished or timed out.
+    pub fn load(runes_dir: &Path, ctx: Ctx, events: mpsc::UnboundedSender<Event>) -> Arc<Host> {
+        let (cfgs, warnings) = match config::load(&runes_dir.join("config.json")) {
+            Ok(loaded) => loaded,
+            Err(e) => (Vec::new(), vec![format!("extensions not loaded: {e}")]),
+        };
+        for w in warnings {
+            let _ = events.send(Event::Error(format!("config: {w}")));
+        }
+        if cfgs.is_empty() {
+            return Self::empty(events);
+        }
+
+        let logs = runes_dir.join("logs");
+        let _ = std::fs::create_dir_all(&logs);
+        let mut exts = Vec::new();
+        let mut pipes = Vec::new();
+        for cfg in &cfgs {
+            let tx = events.clone();
+            let name = cfg.name.clone();
+            let warn = Box::new(move |why: &str| {
+                let _ = tx.send(Event::Error(format!(
+                    "extension {name}: {why}; disabled for this session"
+                )));
+            });
+            let (ext, io) = Ext::spawn(cfg, &ctx.cwd, &logs, warn);
+            exts.push(ext);
+            pipes.push(io);
+        }
+
+        let host = Arc::new(Self::new(exts, ctx, events));
+        for (i, io) in pipes.into_iter().enumerate() {
+            let Some((stdin, stdout)) = io else { continue };
+            let ext = &host.exts[i];
+            ext.spawn_writer(stdin);
+            let h = host.clone();
+            ext.spawn_reader(stdout, move |id, method, params| {
+                tokio::spawn(requests::handle(h.clone(), i, id, method, params));
+            });
+        }
+        tokio::spawn(host.clone().start());
+        host
+    }
+
+    /// Handshake with every extension, register tools and commands in config
+    /// order, then send `session_start`.
+    async fn start(self: Arc<Self>) {
+        let params = json!({
+            "protocol": PROTOCOL,
+            "runes_version": env!("CARGO_PKG_VERSION"),
+            "session_id": self.ctx.session_id,
+            "cwd": self.ctx.cwd.to_string_lossy(),
+            "model": self.ctx.model,
+        });
+        join_all(self.exts.iter().map(|ext| handshake(ext, params.clone()))).await;
+
+        let (registry, warnings) = register(&self.exts);
+        let _ = self.registry.set(registry);
+        for w in warnings {
+            self.emit(Event::Notice(w));
+        }
+        // `send` would do nothing if no one is waiting yet; this always stores it.
+        self.ready.send_replace(true);
+        // Stand-in for v1.3's `hello.commands`: the UI routes `/name` with this list.
+        self.emit(Event::Commands(self.command_list()));
+
+        let session = json!({
+            "session_id": self.ctx.session_id,
+            "cwd": self.ctx.cwd.to_string_lossy(),
+            "model": self.ctx.model,
+        });
+        self.hook_notify("session_start", session);
+        let live: Vec<&str> = self
+            .exts
+            .iter()
+            .filter(|e| e.running())
+            .map(|e| e.name.as_str())
+            .collect();
+        if !live.is_empty() {
+            self.emit(Event::Notice(format!("extensions: {}", live.join(", "))));
+        }
+    }
+
+    /// Resolves once every handshake has finished or timed out.
+    pub async fn ready(&self) {
+        let mut rx = self.ready.subscribe();
+        let _ = rx.wait_for(|r| *r).await;
+    }
+
+    /// The engine is gone: let the UI see its event channel close.
+    pub fn detach(&self) {
+        self.events.lock().unwrap().take();
+    }
+
+    // ------------------------------------------------------------ broadcast
+
+    /// Report an event to the UI and to every extension subscribed to it.
+    /// Never waits: each extension's copy goes into its own queue.
+    /// Returns false when no UI is listening.
+    pub fn emit(&self, ev: Event) -> bool {
+        if !self.exts.is_empty() {
+            self.broadcast(&ev);
+        }
+        match self.events.lock().unwrap().as_ref() {
+            Some(tx) => tx.send(ev).is_ok(),
+            None => false,
+        }
+    }
+
+    fn broadcast(&self, ev: &Event) {
+        let ts = now_ms();
+        if let Event::Text(t) = ev {
+            for ext in self.exts.iter().filter(|e| e.wants("text")) {
+                ext.send_text(ts, t);
+            }
+            return;
+        }
+        let (event, data) = match ev {
+            Event::ToolStart { id, name, args } => {
+                let args = serde_json::from_str(args).unwrap_or_else(|_| json!(args));
+                ("tool_start", json!({"id": id, "name": name, "args": args}))
+            }
+            Event::ToolEnd { id, ok, summary } => {
+                ("tool_end", json!({"id": id, "ok": ok, "summary": summary}))
+            }
+            Event::Notice(text) => ("notice", json!({"text": text})),
+            Event::Error(text) => ("error", json!({"text": text})),
+            // Turn ends go out as the `turn_end` hook; asks and notifications are for the UI.
+            _ => return,
+        };
+        self.hook_notify(event, data);
+    }
+
+    /// Send a hook event as a notification to every subscriber. Adds `ts`.
+    fn hook_notify(&self, event: &str, data: Value) {
+        self.hook_notify_except(event, data, None);
+    }
+
+    fn hook_notify_except(&self, event: &str, mut data: Value, skip: Option<&str>) {
+        data["ts"] = json!(now_ms());
+        let subs = self
+            .exts
+            .iter()
+            .filter(|e| Some(e.name.as_str()) != skip && e.wants(event));
+        for ext in subs {
+            ext.notify("hook", json!({"event": event, "data": data}));
+        }
+    }
+
+    pub fn turn_end(&self, outcome: Outcome, elapsed: Duration) {
+        self.hook_notify(
+            "turn_end",
+            json!({"outcome": outcome.as_str(), "elapsed_ms": elapsed.as_millis() as u64}),
+        );
+    }
+
+    // ------------------------------------------------------------ UI requests
+
+    /// Forward `ui/confirm` or `ui/select` to the UI and wait for `answer`. The asking
+    /// extension's event timeouts pause meanwhile, and the others get `ui_prompt`.
+    async fn ui_request(&self, from: &Ext, request: UiRequest) -> UiReply {
+        let id = self.next_ui_request.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.ui_requests.lock().unwrap().insert(id, tx);
+        from.asks.send_modify(|n| *n += 1);
+        let fallback = request.no_answer();
+        let (kind, title) = match &request {
+            UiRequest::Confirm { text } => ("confirm", text.clone()),
+            UiRequest::Select { title, .. } => ("select", title.clone()),
+        };
+        let shown = self.emit(Event::UiRequest {
+            id,
+            from: from.name.clone(),
+            request,
+        });
+        if !shown {
+            self.ui_requests.lock().unwrap().remove(&id);
+            from.asks.send_modify(|n| *n -= 1);
+            return fallback;
+        }
+        self.hook_notify_except(
+            "ui_prompt",
+            json!({"kind": kind, "title": title, "from": from.name}),
+            Some(&from.name),
+        );
+        let reply = match tokio::time::timeout(UI_REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(r)) => r,
+            // Timed out, or the UI is gone.
+            _ => {
+                self.ui_requests.lock().unwrap().remove(&id);
+                self.emit(Event::Notice(format!(
+                    "{}'s question got no answer in time; answered no",
+                    from.name
+                )));
+                fallback
+            }
+        };
+        from.asks.send_modify(|n| *n -= 1);
+        reply
+    }
+
+    /// The UI's answer to `Event::UiRequest`. Unknown or stale ids are ignored.
+    pub fn answer(&self, id: u64, reply: UiReply) {
+        if let Some(tx) = self.ui_requests.lock().unwrap().remove(&id) {
+            let _ = tx.send(reply);
+        }
+    }
+
+    // -------------------------------------------------------------- shutdown
+
+    /// `session_end`, then `shutdown`; wait up to 1 s for each process, then kill it.
+    pub async fn shutdown(&self) {
+        if self.exts.is_empty() {
+            return;
+        }
+        self.hook_notify("session_end", json!({"session_id": self.ctx.session_id}));
+        join_all(self.exts.iter().map(|e| e.stop(SHUTDOWN_GRACE))).await;
+    }
+}
+
+async fn handshake(ext: &Ext, params: Value) {
+    match ext.request("initialize", params, HANDSHAKE_TIMEOUT, Wait::Handshake).await {
+        Ok(reply) => match Spec::parse(&reply) {
+            Ok((spec, warnings)) => {
+                for w in warnings {
+                    ext.log(&w);
+                }
+                let _ = ext.spec.set(spec);
+            }
+            Err(why) => ext.disable(&why),
+        },
+        Err(Fail::Timeout) => ext.disable("no reply to initialize within 5 s"),
+        Err(Fail::Error(e)) => ext.disable(&format!("initialize failed: {e}")),
+        Err(Fail::Gone) => {} // already disabled, with its own warning
+    }
+}
+

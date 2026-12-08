@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 use super::app::{App, Entry, ToolState};
 use super::wrap::{clip, width, wrap, wrap_cursor};
+use crate::agent::UiRequest;
 use crate::Info;
 
 const MAX_INPUT_ROWS: usize = 8;
@@ -105,6 +106,19 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(q) = app.pending.front() {
+        let hint = match &q.request {
+            UiRequest::Confirm { .. } => format!(" {} asks · y yes · n or Esc no", q.from),
+            UiRequest::Select { options, .. } => format!(
+                " ↑↓ choose · Enter pick: {} · 1-9 pick · Esc none",
+                options.get(q.selected).map_or("", String::as_str)
+            ),
+        };
+        let text = clip(&hint, area.width as usize);
+        let style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
+        return;
+    }
     if let Some(flash) = &app.flash {
         let text = clip(&format!(" {flash}"), area.width as usize);
         let style = Style::new().fg(Color::Yellow);
@@ -173,6 +187,13 @@ pub fn transcript_lines(entries: &[Entry], cols: usize) -> Vec<Line<'static>> {
                 }
             }
             Entry::TurnEnd(text) => out.push(Line::styled(format!("  · {text}"), dim())),
+            Entry::Question(text) => {
+                let style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+                for (j, l) in wrap(text, cols - 2).into_iter().enumerate() {
+                    let lead = if j == 0 { "? " } else { "  " };
+                    out.push(Line::styled(format!("{lead}{l}"), style));
+                }
+            }
         }
     }
     out
