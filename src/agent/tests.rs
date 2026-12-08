@@ -7,6 +7,8 @@ use tokio::net::TcpListener;
 
 use super::*;
 
+mod ext;
+
 
 // ------------------------------------------------------------ fake provider
 
