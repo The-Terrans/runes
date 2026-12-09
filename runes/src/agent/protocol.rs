@@ -1,5 +1,5 @@
-//! What the engine reports (`Event`) and what it accepts (`Command`).
-//! Shaped to map onto the v1.3 UI protocol in UI_DESIGN.md.
+//! What the engine reports (`Event`) and what it accepts (`Command`), in-process.
+//! `crate::ui` turns these into the wire protocol in `runes-protocol`.
 
 use std::time::Duration;
 
@@ -27,9 +27,6 @@ pub enum Event {
     Error(String),
     /// Sent exactly once per turn, after every other event for that turn.
     TurnEnd { elapsed: Duration, outcome: Outcome },
-    /// The extensions' `/commands`, sent once their handshakes finish.
-    /// Stand-in for v1.3's `hello.commands`.
-    Commands(Vec<CommandInfo>),
     /// `ui/confirm` or `ui/select` from an extension. Answer with `Command::Answer`
     /// and the same `id`; runes answers for the UI after 60 s.
     UiRequest {
@@ -62,14 +59,6 @@ impl Outcome {
             Outcome::Failed => "failed",
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CommandInfo {
-    pub name: String,
-    pub description: String,
-    /// The extension that added it.
-    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]

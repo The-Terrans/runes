@@ -61,11 +61,15 @@ for m in messages():
     assert!(hooks(&dir, "good", "session_start")[0]["ts"].is_u64());
 
     let events = drain(&mut r.rx);
-    assert!(events.contains(&Event::Commands(vec![CommandInfo {
-        name: "deploy".into(),
-        description: "Deploy it".into(),
-        from: "good".into(),
-    }])));
+    let commands = r.host.command_list();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        (commands[0].name.as_str(), commands[0].description.as_str(), commands[0].from.as_str()),
+        ("deploy", "Deploy it", "good")
+    );
+    let tools: Vec<_> = r.host.tool_list().into_iter().map(|t| (t.name, t.from)).collect();
+    assert_eq!(tools[3], ("bash".to_string(), "runes".to_string()));
+    assert_eq!(tools[4], ("shout".to_string(), "good".to_string()));
     assert!(
         errors(&events).iter().any(|e| e.contains("extension old") && e.contains("protocol missing")),
         "{events:?}"

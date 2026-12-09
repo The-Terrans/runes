@@ -1,6 +1,6 @@
-//! `~/.runes/config.json`: which extensions to start.
+//! `~/.runes/config.json`: which extensions to start, and which UI.
 //!
-//! Only `extensions` is read. Other keys, such as `mcp_servers`, are ignored for now.
+//! Only `extensions` and `ui` are read. Other keys, such as `mcp_servers`, are ignored for now.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use serde::Deserialize;
 struct File {
     #[serde(default)]
     extensions: Vec<ExtConfig>,
+    ui: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -43,18 +44,45 @@ pub fn runes_dir() -> PathBuf {
     PathBuf::from(home).join(".runes")
 }
 
+/// The parsed file, or `None` if there is none.
+fn read(path: &Path) -> Result<Option<File>, String> {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn home() -> String {
+    std::env::var("HOME").unwrap_or_default()
+}
+
 /// The enabled extensions in config order, plus a warning per rejected entry.
 /// A missing file means no extensions. An unreadable or invalid file is an error.
 pub fn load(path: &Path) -> Result<(Vec<ExtConfig>, Vec<String>), String> {
-    let raw = match std::fs::read(path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let file: File =
-        serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
-    let home = std::env::var("HOME").unwrap_or_default();
-    Ok(validate(file.extensions, &home))
+    match read(path)? {
+        Some(file) => Ok(validate(file.extensions, &home())),
+        None => Ok((Vec::new(), Vec::new())),
+    }
+}
+
+/// The `ui` command, `~` expanded. `None` if the file or the key is missing.
+pub fn load_ui(path: &Path) -> Result<Option<Vec<String>>, String> {
+    let ui = read(path)?.and_then(|f| f.ui);
+    match ui {
+        Some(cmd) if cmd.is_empty() => Err(format!("{}: `ui` is empty", path.display())),
+        Some(cmd) => Ok(Some(expand_all(&cmd))),
+        None => Ok(None),
+    }
+}
+
+/// Expand a leading `~` in each argument.
+pub fn expand_all(args: &[String]) -> Vec<String> {
+    let home = home();
+    args.iter().map(|a| expand_tilde(a, &home)).collect()
 }
 
 fn validate(entries: Vec<ExtConfig>, home: &str) -> (Vec<ExtConfig>, Vec<String>) {
@@ -73,6 +101,10 @@ fn validate(entries: Vec<ExtConfig>, home: &str) -> (Vec<ExtConfig>, Vec<String>
                 "extension name {:?} is invalid; use letters, digits, - _ .",
                 e.name
             ));
+            continue;
+        }
+        if e.name == "runes" {
+            warnings.push("extension name \"runes\" is reserved for runes itself".into());
             continue;
         }
         if !seen.insert(e.name.clone()) {
@@ -139,12 +171,29 @@ mod tests {
                 {"name": "a", "command": ["x"]},
                 {"name": "a", "command": ["y"]},
                 {"name": "../evil", "command": ["z"]},
-                {"name": "b", "command": []}
+                {"name": "b", "command": []},
+                {"name": "runes", "command": ["r"]}
             ]}"#,
         );
         assert_eq!(exts.len(), 1);
         assert_eq!(exts[0].command, ["x"]);
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+    }
+
+    #[test]
+    fn ui_is_read_with_tilde_expanded() {
+        let d = std::env::temp_dir().join(format!("runes-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("config.json");
+        std::fs::write(&f, r#"{"ui": ["~/bin/my-ui", "--flag"], "extensions": []}"#).unwrap();
+        let ui = load_ui(&f).unwrap().unwrap();
+        assert!(ui[0].ends_with("/bin/my-ui") && !ui[0].starts_with('~'), "{ui:?}");
+        assert_eq!(ui[1], "--flag");
+        std::fs::write(&f, r#"{"extensions": []}"#).unwrap();
+        assert_eq!(load_ui(&f).unwrap(), None);
+        std::fs::write(&f, r#"{"ui": []}"#).unwrap();
+        assert!(load_ui(&f).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

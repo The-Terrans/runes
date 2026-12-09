@@ -2,39 +2,29 @@ mod agent;
 mod commands;
 mod config;
 mod ext;
-mod plain;
 mod provider;
+mod queue;
 mod session;
+mod settings;
 mod tools;
-mod tui;
+mod ui;
 
-use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use tokio::sync::mpsc;
 
-/// What the front-ends show about this run.
-pub struct Info {
-    pub model: String,
-    pub base_url: String,
-    pub cwd: PathBuf,
-    pub session_id: String,
-    pub session_path: PathBuf,
-}
+const NO_UI: &str = "runes: no UI configured. Add this to ~/.runes/config.json:
+  { \"ui\": [\"runes-tui\"] }
+or run `runes --ui runes-tui`.";
 
-impl Info {
-    /// The working directory with the home directory shortened to `~`.
-    pub fn short_cwd(&self) -> String {
-        let cwd = self.cwd.display().to_string();
-        match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && cwd.starts_with(&home) => {
-                format!("~{}", &cwd[home.len()..])
-            }
-            _ => cwd,
-        }
-    }
+/// How runes talks to its UI.
+enum Mode {
+    /// Over stdin/stdout: the UI started us.
+    Rpc,
+    /// Start this UI with the terminal; talk over a socket.
+    Launch(Vec<String>),
 }
 
 #[tokio::main]
@@ -43,6 +33,8 @@ async fn main() -> Result<()> {
     let mut cwd = std::env::current_dir()?;
     let mut resume: Option<String> = None;
     let mut cont = false;
+    let mut rpc = false;
+    let mut ui_flag: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -56,6 +48,8 @@ async fn main() -> Result<()> {
             "-r" | "--resume" => resume = Some(value()?),
             "-c" | "--continue" => cont = true,
             "-C" | "--cwd" => cwd = PathBuf::from(value()?),
+            "--rpc" => rpc = true,
+            "--ui" => ui_flag = Some(value()?),
             "-h" | "--help" => {
                 println!("{}", commands::HELP);
                 return Ok(());
@@ -64,8 +58,42 @@ async fn main() -> Result<()> {
         }
     }
 
+    let runes_dir = settings::runes_dir();
+    let mode = if rpc {
+        Mode::Rpc
+    } else {
+        let flag = ui_flag.map(|u| {
+            let words: Vec<String> = u.split_whitespace().map(String::from).collect();
+            settings::expand_all(&words)
+        });
+        let configured = match flag {
+            Some(cmd) if !cmd.is_empty() => Some(cmd),
+            Some(_) => anyhow::bail!("--ui needs a command"),
+            None => settings::load_ui(&runes_dir.join("config.json")).map_err(|e| anyhow!(e))?,
+        };
+        match configured {
+            Some(cmd) => Mode::Launch(cmd),
+            None => {
+                eprintln!("{NO_UI}");
+                std::process::exit(1);
+            }
+        }
+    };
+
     let warning = cfg.warning();
     let cwd = std::fs::canonicalize(&cwd).with_context(|| format!("cwd {}", cwd.display()))?;
+
+    // Start the UI before anything else, so a UI that fails leaves nothing behind.
+    let launched = match &mode {
+        Mode::Rpc => None,
+        Mode::Launch(cmd) => match ui::launch(cmd, &runes_dir.join("run")).await {
+            Ok(l) => Some(l),
+            Err(e) => {
+                eprintln!("runes: {e}");
+                std::process::exit(1);
+            }
+        },
+    };
 
     let resume = match (resume, cont) {
         (Some(id), _) => Some(id),
@@ -79,45 +107,68 @@ async fn main() -> Result<()> {
             Vec::new(),
         ),
     };
-
-    let info = Info {
-        model: cfg.model.clone(),
-        base_url: cfg.base_url.clone(),
-        cwd: cwd.clone(),
-        session_id: session.id.clone(),
-        session_path: session.path().to_path_buf(),
-    };
-    let history = msgs.clone();
+    let session_id = session.id.clone();
+    let session_path = session.path().to_path_buf();
+    let model = cfg.model.clone();
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::channel(8);
     let ctx = ext::Ctx {
-        session_id: info.session_id.clone(),
-        session_path: info.session_path.clone(),
+        session_id: session_id.clone(),
+        session_path: session_path.clone(),
         cwd: cwd.clone(),
-        model: info.model.clone(),
+        model: model.clone(),
     };
     // No config file: an empty host, nothing started.
-    let host = ext::Host::load(&ext::runes_dir(), ctx, event_tx);
-    let agent = agent::Agent::new(cfg, msgs, cwd, session, host.clone());
+    let host = ext::Host::load(&runes_dir, ctx, event_tx);
+    if let Some(w) = warning {
+        host.emit(agent::Event::Error(w));
+    }
+    let agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
+    let transcript = agent.transcript();
     let agent_task = tokio::spawn(agent::run(agent, command_rx));
 
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let result = if interactive {
-        tui::run(&info, &history, warning, command_tx, event_rx).await
-    } else {
-        let prompts = history
-            .iter()
-            .filter(|m| m.role == provider::Role::User)
-            .count();
-        plain::run(&info, prompts, warning, command_tx, event_rx).await
+    let engine = ui::Engine {
+        host: host.clone(),
+        commands: command_tx,
+        events: event_rx,
+        transcript,
+        session_id: session_id.clone(),
+        session_path: session_path.clone(),
+        model,
+        cwd,
+        log: runes_dir.join("logs").join("runes.log"),
     };
+    match launched {
+        None => ui::serve(engine, tokio::io::stdin(), tokio::io::stdout(), std::future::pending()).await,
+        Some(ui::Launched { stream, mut child }) => {
+            let (reader, writer) = stream.into_split();
+            // The UI exiting ends the session even if its socket somehow stays open.
+            let (exited_tx, exited_rx) = tokio::sync::oneshot::channel::<()>();
+            let waiter = tokio::spawn(async move {
+                let _ = child.wait().await;
+                let _ = exited_tx.send(());
+            });
+            ui::serve(engine, reader, writer, async {
+                let _ = exited_rx.await;
+            })
+            .await;
+            // Let the UI restore the terminal before we print anything.
+            if tokio::time::timeout(Duration::from_secs(2), waiter).await.is_err() {
+                eprintln!("runes: the UI didn't exit; leaving it running");
+            }
+        }
+    }
 
-    // The front-end dropped its command sender, so the agent finishes its current
-    // command and exits. Don't wait forever on a tool that ignores cancellation.
+    // serve dropped its command sender, so the agent finishes its current command
+    // (cancelled on the way out) and exits. Don't wait forever on a stuck tool.
     let _ = tokio::time::timeout(Duration::from_secs(2), agent_task).await;
     host.shutdown().await;
 
-    println!("session {} · {}", info.session_id, info.session_path.display());
-    result
+    if !rpc {
+        println!("session {session_id} · {}", session_path.display());
+    }
+    // Exit now: a stdin read still blocked in the background would otherwise keep the
+    // runtime from shutting down.
+    std::process::exit(0)
 }

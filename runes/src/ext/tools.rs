@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::conn::{Ext, Fail, Wait};
 use super::hooks::Decision;
 use super::Host;
-use crate::agent::CommandInfo;
+use runes_protocol::ui::{CommandInfo, ToolInfo};
 use crate::commands;
 use crate::provider::{FnDef, ToolDef};
 use crate::tools;
@@ -47,6 +47,26 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Every tool the model can call, built-ins first, with who provides it.
+    pub fn tool_list(&self) -> Vec<ToolInfo> {
+        let builtin = tools::specs().into_iter().map(|t| ToolInfo {
+            name: t.function.name,
+            description: t.function.description,
+            from: "runes".into(),
+        });
+        let added = self.registry().into_iter().flat_map(|r| {
+            r.tools
+                .iter()
+                .filter(|(i, _)| self.exts[*i].running())
+                .map(|(i, t)| ToolInfo {
+                    name: t.function.name.clone(),
+                    description: t.function.description.clone(),
+                    from: self.exts[*i].name.clone(),
+                })
+        });
+        builtin.chain(added).collect()
     }
 
     /// Every accepted `/command`. A disabled extension's commands stay listed and fail

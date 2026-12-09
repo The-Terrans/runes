@@ -1,11 +1,12 @@
-//! An extension's outgoing messages, waiting for its writer task.
+//! Outgoing messages for one extension or UI, waiting for its writer task.
 //!
-//! The engine only appends here, so a slow extension never stalls it. Consecutive
+//! The engine only appends here, so a slow reader never stalls it. Consecutive
 //! text pieces become one message; nothing else is merged or dropped.
 
-use std::collections::VecDeque;
+/// Past this much unwritten output, the reader has stopped reading. Cut it off.
+pub const LIMIT: usize = 10 * 1024 * 1024;
 
-use serde_json::json;
+use std::collections::VecDeque;
 
 enum Item {
     /// Streamed reply text. Keeps the `ts` of its first piece.
@@ -14,15 +15,25 @@ enum Item {
     Line(String),
 }
 
-#[derive(Default)]
 pub struct Queue {
     items: VecDeque<Item>,
     bytes: usize,
     /// Size of the message the writer took but hasn't finished writing.
     in_flight: usize,
+    /// Serializes merged text as one line, without the newline.
+    text_line: fn(u64, &str) -> String,
 }
 
 impl Queue {
+    pub fn new(text_line: fn(u64, &str) -> String) -> Self {
+        Self {
+            items: VecDeque::new(),
+            bytes: 0,
+            in_flight: 0,
+            text_line,
+        }
+    }
+
     pub fn push_text(&mut self, ts: u64, text: &str) {
         self.bytes += text.len();
         if let Some(Item::Text { text: last, .. }) = self.items.back_mut() {
@@ -44,7 +55,7 @@ impl Queue {
     /// `bytes` until the writer calls `written`.
     pub fn pop(&mut self) -> Option<String> {
         let (size, mut line) = match self.items.pop_front()? {
-            Item::Text { ts, text } => (text.len(), text_line(ts, &text)),
+            Item::Text { ts, text } => (text.len(), (self.text_line)(ts, &text)),
             Item::Line(l) => (l.len(), l),
         };
         self.bytes -= size;
@@ -70,29 +81,23 @@ impl Queue {
     }
 }
 
-fn text_line(ts: u64, text: &str) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "method": "hook",
-        "params": {"event": "text", "data": {"text": text, "ts": ts}}
-    })
-    .to_string()
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::{json, Value};
 
     use super::*;
 
+    fn text_line(ts: u64, text: &str) -> String {
+        json!({"text": text, "ts": ts}).to_string()
+    }
+
     fn data(line: &str) -> Value {
-        let v: Value = serde_json::from_str(line.trim_end()).unwrap();
-        v["params"]["data"].clone()
+        serde_json::from_str(line.trim_end()).unwrap()
     }
 
     #[test]
     fn consecutive_text_merges_and_keeps_the_first_ts() {
-        let mut q = Queue::default();
+        let mut q = Queue::new(text_line);
         q.push_text(1, "Hel");
         q.push_text(2, "lo");
         q.push_text(3, " world");
@@ -108,7 +113,7 @@ mod tests {
 
     #[test]
     fn a_message_counts_until_written() {
-        let mut q = Queue::default();
+        let mut q = Queue::new(text_line);
         q.push_line("abcd".into());
         q.pop().unwrap();
         assert_eq!(q.bytes(), 4, "the writer may be stuck on it");
@@ -120,7 +125,7 @@ mod tests {
 
     #[test]
     fn other_messages_keep_their_order_and_split_text() {
-        let mut q = Queue::default();
+        let mut q = Queue::new(text_line);
         q.push_text(1, "a");
         q.push_line(r#"{"tool":1}"#.into());
         q.push_text(2, "b");
@@ -136,7 +141,7 @@ mod tests {
 
     #[test]
     fn lines_are_never_merged() {
-        let mut q = Queue::default();
+        let mut q = Queue::new(text_line);
         q.push_line("x".into());
         q.push_line("x".into());
         assert_eq!(q.pop().unwrap(), "x\n");

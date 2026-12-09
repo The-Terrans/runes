@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -21,7 +21,7 @@ use crate::tools;
 
 mod protocol;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use protocol::*;
 
@@ -35,6 +35,9 @@ pub struct Agent {
     cwd: PathBuf,
     session: Session,
     host: Arc<Host>,
+    /// The conversation between turns, without the system prompt. A UI's `snapshot`
+    /// reads it; the turn in progress is tracked from events instead.
+    settled: Arc<Mutex<Vec<Msg>>>,
 }
 
 /// Process commands until every sender is dropped. While a prompt or `/command`
@@ -99,13 +102,24 @@ impl Agent {
                 "{repaired} tool call(s) from the previous run never finished; marked as interrupted"
             )));
         }
+        let settled = Arc::new(Mutex::new(msgs[1..].to_vec()));
         Self {
             cfg,
             msgs,
             cwd,
             session,
             host,
+            settled,
         }
+    }
+
+    /// The conversation as of the last turn boundary, without the system prompt.
+    pub fn transcript(&self) -> Arc<Mutex<Vec<Msg>>> {
+        self.settled.clone()
+    }
+
+    fn settle(&self) {
+        *self.settled.lock().unwrap() = self.msgs[1..].to_vec();
     }
 
     /// Run one user prompt to completion, cancellation, or failure.
@@ -124,6 +138,8 @@ impl Agent {
             }
         };
         let elapsed = started.elapsed();
+        // Before TurnEnd, so a snapshot taken after it includes the whole turn.
+        self.settle();
         self.emit(Event::TurnEnd { elapsed, outcome });
         self.host.turn_end(outcome, elapsed);
     }
@@ -160,6 +176,7 @@ impl Agent {
 
     pub fn clear(&mut self) {
         self.msgs = vec![Msg::system(system_prompt(&self.cwd))];
+        self.settle();
     }
 
     async fn turn(&mut self, input: &str, mut cancel: watch::Receiver<bool>) -> Result<Outcome> {

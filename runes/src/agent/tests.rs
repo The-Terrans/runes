@@ -7,22 +7,22 @@ use tokio::net::TcpListener;
 
 use super::*;
 
-mod ext;
+pub(crate) mod ext;
 
 
 // ------------------------------------------------------------ fake provider
 
 /// One SSE frame, sent after `delay_ms`.
-struct Frame {
+pub(crate) struct Frame {
     delay_ms: u64,
     data: String,
 }
 
-fn text(s: &str) -> Frame {
+pub(crate) fn text(s: &str) -> Frame {
     frame(json!({"choices":[{"delta":{"content": s}}]}))
 }
 
-fn tool(index: usize, id: &str, name: &str, args: Value) -> Frame {
+pub(crate) fn tool(index: usize, id: &str, name: &str, args: Value) -> Frame {
     frame(json!({"choices":[{"delta":{"tool_calls":[
         {"index": index, "id": id, "function": {"name": name, "arguments": args.to_string()}}
     ]}}]}))
@@ -35,13 +35,13 @@ fn frame(v: Value) -> Frame {
     }
 }
 
-fn after(delay_ms: u64, f: Frame) -> Frame {
+pub(crate) fn after(delay_ms: u64, f: Frame) -> Frame {
     Frame { delay_ms, ..f }
 }
 
 /// Serves one scripted streaming reply per request, in order.
 /// Requests beyond the script get HTTP 500. Returns the base URL and every request body.
-async fn fake_provider(replies: Vec<Vec<Frame>>) -> (String, Arc<Mutex<Vec<Value>>>) {
+pub(crate) async fn fake_provider(replies: Vec<Vec<Frame>>) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -107,7 +107,7 @@ async fn read_body(sock: &mut tokio::net::TcpStream) -> Value {
 
 // ------------------------------------------------------------------ harness
 
-fn tmp(name: &str) -> PathBuf {
+pub(crate) fn tmp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("runes-agent-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -129,13 +129,13 @@ async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>,
     (Agent::new(cfg, Vec::new(), dir.clone(), session, host), rx, dir)
 }
 
-fn never_cancel() -> watch::Receiver<bool> {
+pub(crate) fn never_cancel() -> watch::Receiver<bool> {
     let (tx, rx) = watch::channel(false);
     std::mem::forget(tx); // keep the channel open for the whole test
     rx
 }
 
-fn drain(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
+pub(crate) fn drain(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
     let mut out = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         out.push(ev);
@@ -143,7 +143,7 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
     out
 }
 
-fn outcome(events: &[Event]) -> Outcome {
+pub(crate) fn outcome(events: &[Event]) -> Outcome {
     let ends: Vec<_> = events
         .iter()
         .filter_map(|e| match e {

@@ -4,10 +4,8 @@
 //! The engine talks to extensions only through `Host`. With no config file the host
 //! is empty and every call returns at once.
 
-mod config;
 mod conn;
 mod hooks;
-mod queue;
 mod requests;
 mod spec;
 mod tools;
@@ -23,7 +21,6 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent::{Event, Outcome, UiReply, UiRequest};
-pub use config::runes_dir;
 use conn::{Ext, Fail, Wait};
 use spec::Spec;
 pub use hooks::Decision;
@@ -84,7 +81,7 @@ impl Host {
     /// Read `<runes_dir>/config.json` and start every enabled extension. Handshakes run
     /// in the background; `ready()` resolves once they have all finished or timed out.
     pub fn load(runes_dir: &Path, ctx: Ctx, events: mpsc::UnboundedSender<Event>) -> Arc<Host> {
-        let (cfgs, warnings) = match config::load(&runes_dir.join("config.json")) {
+        let (cfgs, warnings) = match crate::settings::load(&runes_dir.join("config.json")) {
             Ok(loaded) => loaded,
             Err(e) => (Vec::new(), vec![format!("extensions not loaded: {e}")]),
         };
@@ -145,8 +142,6 @@ impl Host {
         }
         // `send` would do nothing if no one is waiting yet; this always stores it.
         self.ready.send_replace(true);
-        // Stand-in for v1.3's `hello.commands`: the UI routes `/name` with this list.
-        self.emit(Event::Commands(self.command_list()));
 
         let session = json!({
             "session_id": self.ctx.session_id,

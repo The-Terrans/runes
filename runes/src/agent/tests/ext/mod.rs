@@ -14,7 +14,7 @@ use crate::ext::Ctx;
 
 /// Shared by every fake extension. `messages()` yields what runes sends and records
 /// each message to `$EXT_LOG`, so tests can check what an extension received.
-const PRELUDE: &str = r#"
+pub(crate) const PRELUDE: &str = r#"
 import json, os, sys, time
 
 LOG = os.environ["EXT_LOG"]

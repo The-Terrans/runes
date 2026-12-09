@@ -1,0 +1,385 @@
+//! The UI protocol server. Speaks JSON-RPC lines to one UI, over a socket or over
+//! stdin/stdout (`--rpc`), and translates between it and the engine's channels.
+//! See UI_DESIGN.md.
+
+mod launch;
+mod mirror;
+mod outbox;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use runes_protocol::rpc::{self, code, Message};
+use runes_protocol::ui::{
+    self as wire, method, CommandParams, CommandResult, ConfirmParams, ConfirmReply, Hello,
+    NotifyParams, PromptParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
+};
+use runes_protocol::Msg;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::agent::{Command, Event, Outcome, RunReply, UiReply, UiRequest};
+use crate::ext::{now_ms, Host};
+pub use launch::{launch, Launched};
+use mirror::Mirror;
+use outbox::Outbox;
+
+/// How long leaving waits for the last replies to be written.
+const FLUSH_GRACE: Duration = Duration::from_secs(1);
+
+/// The engine side of one UI connection.
+pub struct Engine {
+    pub host: Arc<Host>,
+    pub commands: mpsc::Sender<Command>,
+    pub events: mpsc::UnboundedReceiver<Event>,
+    /// The conversation between turns, for `snapshot`.
+    pub transcript: Arc<Mutex<Vec<Msg>>>,
+    pub session_id: String,
+    pub session_path: PathBuf,
+    pub model: String,
+    pub cwd: PathBuf,
+    /// Where bad input from the UI is logged.
+    pub log: PathBuf,
+}
+
+/// Serve one UI until it quits or disconnects, the engine stops, or `stop` resolves.
+/// Any running turn is cancelled on the way out.
+pub async fn serve<R, W>(engine: Engine, reader: R, writer: W, stop: impl Future<Output = ()>)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (outbox, writer) = Outbox::spawn(writer);
+    let mut s = Server {
+        outbox: outbox.clone(),
+        commands: engine.commands.clone(),
+        mirror: Mirror::default(),
+        busy: None,
+        command: None,
+        ui_requests: HashMap::new(),
+        next_id: 1,
+        log: engine.log.clone(),
+    };
+    let mut events = engine.events;
+    tokio::pin!(stop);
+
+    // `hello` lists the extensions' commands, so it waits for their handshakes.
+    // Events from meanwhile wait in the channel and follow the snapshot.
+    tokio::select! {
+        _ = engine.host.ready() => {}
+        _ = &mut stop => return,
+    }
+    s.send(wire::Event::Hello(Hello {
+        session_id: engine.session_id.clone(),
+        session_path: engine.session_path.to_string_lossy().into(),
+        model: engine.model.clone(),
+        cwd: engine.cwd.to_string_lossy().into(),
+        protocol: PROTOCOL,
+        commands: engine.host.command_list(),
+        tools: engine.host.tool_list(),
+    }));
+    let messages = engine.transcript.lock().unwrap().clone();
+    s.send(wire::Event::Snapshot(Snapshot {
+        messages,
+        running: s.mirror.running(),
+    }));
+
+    let mut lines = BufReader::new(reader).lines();
+    loop {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Some(ev) => {
+                    // A command's turn starts only after the engine sent the command's
+                    // reply, so the reply is ready: answer first, as the protocol says.
+                    if matches!(ev, Event::TurnStart { .. }) {
+                        s.reply_if_ready();
+                    }
+                    s.on_event(ev);
+                }
+                None => break, // the engine stopped
+            },
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    if s.on_line(&line).await == Flow::Quit {
+                        break;
+                    }
+                }
+                _ => break, // the UI disconnected
+            },
+            reply = async { (&mut s.command.as_mut().unwrap().1).await }, if s.command.is_some() => {
+                s.on_command_reply(reply);
+            }
+            _ = outbox.dead() => {
+                s.log("UI stopped reading (more than 10 MB waiting) or its pipe broke; disconnecting");
+                break;
+            }
+            _ = &mut stop => break,
+        }
+    }
+
+    if let Some(cancel) = s.busy.take() {
+        let _ = cancel.send(true);
+    }
+    outbox.close();
+    let _ = tokio::time::timeout(FLUSH_GRACE, writer).await;
+}
+
+#[derive(PartialEq)]
+enum Flow {
+    Go,
+    Quit,
+}
+
+struct Server {
+    outbox: Arc<Outbox>,
+    commands: mpsc::Sender<Command>,
+    mirror: Mirror,
+    /// Cancel switch of the running turn or command.
+    busy: Option<watch::Sender<bool>>,
+    /// The `command` request waiting for the engine: (request id, reply).
+    command: Option<(Value, oneshot::Receiver<Result<RunReply, String>>)>,
+    /// Our request id → (the host's id, what was asked).
+    ui_requests: HashMap<u64, (u64, UiRequest)>,
+    next_id: u64,
+    log: PathBuf,
+}
+
+impl Server {
+    fn send(&mut self, ev: wire::Event) {
+        let ts = now_ms();
+        self.mirror.apply(ts, &ev);
+        self.outbox.event(ts, ev);
+    }
+
+    fn on_event(&mut self, ev: Event) {
+        let wire = match ev {
+            Event::TurnStart { prompt } => wire::Event::TurnStart { prompt },
+            Event::Text(text) => wire::Event::Text { text },
+            Event::ToolStart { id, name, args } => wire::Event::ToolStart {
+                id,
+                name,
+                args: serde_json::from_str(&args).unwrap_or(Value::String(args)),
+            },
+            Event::ToolEnd { id, ok, summary } => wire::Event::ToolEnd { id, ok, summary },
+            Event::Notice(text) => wire::Event::Notice { text },
+            Event::Error(text) => wire::Event::Error { text },
+            Event::TurnEnd { elapsed, outcome } => {
+                self.busy = None;
+                wire::Event::TurnEnd {
+                    outcome: match outcome {
+                        Outcome::Done => wire::Outcome::Done,
+                        Outcome::Cancelled => wire::Outcome::Cancelled,
+                        Outcome::StepLimit => wire::Outcome::StepLimit,
+                        Outcome::Failed => wire::Outcome::Failed,
+                    },
+                    elapsed_ms: elapsed.as_millis() as u64,
+                }
+            }
+            Event::UiRequest { id, from, request } => {
+                let rpc_id = self.next_id;
+                self.next_id += 1;
+                let line = match &request {
+                    UiRequest::Confirm { text } => rpc::request(
+                        rpc_id,
+                        method::CONFIRM,
+                        ConfirmParams { text: text.clone(), from },
+                    ),
+                    UiRequest::Select { title, options } => rpc::request(
+                        rpc_id,
+                        method::SELECT,
+                        SelectParams {
+                            title: title.clone(),
+                            options: options.clone(),
+                            from,
+                        },
+                    ),
+                };
+                self.ui_requests.insert(rpc_id, (id, request));
+                self.outbox.line(line);
+                return;
+            }
+            Event::Notify { from, level, text } => {
+                let params = NotifyParams { text, level, from };
+                self.outbox.line(rpc::notification(method::NOTIFY, params));
+                return;
+            }
+        };
+        self.send(wire);
+    }
+
+    async fn on_line(&mut self, line: &str) -> Flow {
+        if line.trim().is_empty() {
+            return Flow::Go;
+        }
+        match Message::parse(line) {
+            Err(e) => self.log(&format!("{e}; ignored: {line}")),
+            Ok(Message::Request { id, method, params }) => {
+                return self.on_request(Some(id), &method, params).await
+            }
+            Ok(Message::Notification { method, params }) => {
+                return self.on_request(None, &method, params).await
+            }
+            Ok(Message::Response { id, result }) => self.on_answer(id, result).await,
+        }
+        Flow::Go
+    }
+
+    /// A command from the UI. Notifications (no `id`) run the same but get no reply.
+    async fn on_request(&mut self, id: Option<Value>, m: &str, params: Value) -> Flow {
+        let result = match m {
+            method::PROMPT => self.prompt(params).await,
+            method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
+                (true, _) => Err(busy()),
+                (_, Err(e)) => Err(e),
+                (false, Ok(p)) => {
+                    let (cancel, cancel_rx) = watch::channel(false);
+                    let (reply, reply_rx) = oneshot::channel();
+                    let cmd = Command::Run {
+                        name: p.name,
+                        args: p.args,
+                        cancel: cancel_rx,
+                        reply,
+                    };
+                    if self.commands.send(cmd).await.is_err() {
+                        Err((code::FAILED, "the engine stopped".into()))
+                    } else {
+                        self.busy = Some(cancel);
+                        match id {
+                            // Answered when the extension replies.
+                            Some(id) => self.command = Some((id, reply_rx)),
+                            None => self.command = Some((Value::Null, reply_rx)),
+                        }
+                        return Flow::Go;
+                    }
+                }
+            },
+            method::CANCEL => {
+                if let Some(cancel) = &self.busy {
+                    let _ = cancel.send(true);
+                }
+                Ok(json!({}))
+            }
+            method::CLEAR => {
+                if self.is_busy() {
+                    Err(busy())
+                } else {
+                    let _ = self.commands.send(Command::Clear).await;
+                    Ok(json!({}))
+                }
+            }
+            method::QUIT => {
+                if let Some(id) = id {
+                    self.outbox.line(rpc::ok(id, json!({})));
+                }
+                return Flow::Quit;
+            }
+            other => Err((code::METHOD_NOT_FOUND, format!("unknown method {other}"))),
+        };
+        match (id, result) {
+            (Some(id), Ok(v)) => self.outbox.line(rpc::ok(id, v)),
+            (Some(id), Err((c, msg))) => self.outbox.line(rpc::error(id, c, &msg)),
+            (None, Err((_, msg))) => self.log(&format!("{m} failed: {msg}")),
+            (None, Ok(_)) => {}
+        }
+        Flow::Go
+    }
+
+    async fn prompt(&mut self, params: Value) -> Result<Value, (i64, String)> {
+        if self.is_busy() {
+            return Err(busy());
+        }
+        let p: PromptParams = parse(params)?;
+        let (cancel, cancel_rx) = watch::channel(false);
+        let cmd = Command::Prompt {
+            text: p.text,
+            cancel: cancel_rx,
+        };
+        if self.commands.send(cmd).await.is_err() {
+            return Err((code::FAILED, "the engine stopped".into()));
+        }
+        self.busy = Some(cancel);
+        Ok(json!({}))
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy.is_some() || self.command.is_some()
+    }
+
+    fn reply_if_ready(&mut self) {
+        let ready = match self.command.as_mut() {
+            Some((_, rx)) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(r) = ready {
+            self.on_command_reply(Ok(r));
+        }
+    }
+
+    fn on_command_reply(&mut self, reply: Result<Result<RunReply, String>, oneshot::error::RecvError>) {
+        let Some((id, _)) = self.command.take() else {
+            return;
+        };
+        let reply = reply.unwrap_or_else(|_| Err("the engine stopped".into()));
+        // A turn that follows keeps us busy until its turn_end.
+        if !matches!(reply, Ok(RunReply { turn: true, .. })) {
+            self.busy = None;
+        }
+        if id.is_null() {
+            return;
+        }
+        self.outbox.line(match reply {
+            Ok(r) => rpc::ok(id, CommandResult { text: r.text }),
+            Err(e) => rpc::error(id, code::FAILED, &e),
+        });
+    }
+
+    /// The UI's answer to a `ui/confirm` or `ui/select` we sent.
+    async fn on_answer(&mut self, id: Value, result: Result<Value, String>) {
+        let Some((host_id, request)) = id.as_u64().and_then(|i| self.ui_requests.remove(&i)) else {
+            self.log(&format!("reply with unknown id {id}, ignored"));
+            return;
+        };
+        let reply = match (&request, result) {
+            (UiRequest::Confirm { .. }, Ok(v)) => serde_json::from_value::<ConfirmReply>(v)
+                .map(|r| UiReply::Confirm(r.ok))
+                .unwrap_or(request.no_answer()),
+            (UiRequest::Select { .. }, Ok(v)) => serde_json::from_value::<SelectReply>(v)
+                .map(|r| UiReply::Select(r.choice))
+                .unwrap_or(request.no_answer()),
+            (_, Err(_)) => request.no_answer(),
+        };
+        let _ = self
+            .commands
+            .send(Command::Answer { id: host_id, reply })
+            .await;
+    }
+
+    /// Append to `~/.runes/logs/runes.log`. The UI owns the terminal, so never print.
+    fn log(&self, msg: &str) {
+        if let Some(dir) = self.log.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+        {
+            let _ = writeln!(f, "[{}] ui: {msg}", now_ms());
+        }
+    }
+}
+
+fn busy() -> (i64, String) {
+    (code::FAILED, "a turn or command is already running".into())
+}
+
+fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, (i64, String)> {
+    serde_json::from_value(params).map_err(|e| (code::INVALID_PARAMS, format!("invalid params: {e}")))
+}

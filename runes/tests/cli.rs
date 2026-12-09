@@ -1,0 +1,157 @@
+//! The `runes` binary: how it finds its UI, `--rpc`, and launching a UI. Each test
+//! uses its own temporary HOME, so nothing touches `~/.runes`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(test: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("runes-cli-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        Home(dir)
+    }
+
+    fn runes(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_runes"));
+        cmd.args(args)
+            .current_dir(self.0.join("work"))
+            .env("HOME", &self.0)
+            .env("RUNES_BASE_URL", "http://127.0.0.1:9/v1")
+            .env("RUNES_API_KEY", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn sessions(&self) -> usize {
+        std::fs::read_dir(self.0.join(".runes/sessions")).map_or(0, |d| d.count())
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Wait for exit, killing the process after `limit`.
+fn finish(mut child: Child, limit: Duration) -> Output {
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            panic!("runes didn't exit within {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn without_a_ui_it_explains_and_starts_nothing() {
+    let home = Home::new("no-ui");
+    let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(5));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(r#"{ "ui": ["runes-tui"] }"#), "{err}");
+    assert!(err.contains("runes --ui runes-tui"), "{err}");
+    assert_eq!(home.sessions(), 0);
+}
+
+#[test]
+fn rpc_mode_speaks_the_protocol_on_stdio() {
+    let home = Home::new("rpc");
+    let mut child = home.runes(&["--rpc"]).spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = || {
+        let mut l = String::new();
+        stdout.read_line(&mut l).unwrap();
+        serde_json::from_str::<Value>(&l).unwrap_or_else(|e| panic!("not JSON: {l:?}: {e}"))
+    };
+    assert_eq!(line()["params"]["type"], "hello");
+    assert_eq!(line()["params"]["type"], "snapshot");
+
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "quit"})).unwrap();
+    assert_eq!(line(), json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    let out = finish(child, Duration::from_secs(5));
+    assert!(out.status.success());
+    // Nothing after the reply: no "session ..." line in rpc mode, stdout is protocol only.
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+    assert_eq!(rest, "");
+    assert_eq!(home.sessions(), 1);
+}
+
+/// A UI that connects to `RUNES_SOCKET`, checks hello, and quits.
+const FAKE_UI: &str = r#"
+import json, os, socket, sys
+path = os.environ["RUNES_SOCKET"]
+s = socket.socket(socket.AF_UNIX)
+s.connect(path)
+f = s.makefile("rw")
+hello = json.loads(f.readline())
+assert hello["params"]["type"] == "hello", hello
+assert not os.path.exists(path), "socket file should be gone once connected"
+f.write(json.dumps({"jsonrpc": "2.0", "id": 7, "method": "quit"}) + "\n")
+f.flush()
+for line in f:
+    if json.loads(line).get("id") == 7:
+        print("ui got quit reply")
+        sys.exit(0)
+sys.exit(3)
+"#;
+
+fn script(home: &Home, name: &str, body: &str) -> String {
+    let path = home.0.join(name);
+    std::fs::write(&path, body).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn it_starts_the_ui_and_ends_when_the_ui_quits() {
+    let home = Home::new("launch");
+    let ui = format!("python3 {}", script(&home, "ui.py", FAKE_UI));
+    let out = finish(home.runes(&["--ui", &ui]).spawn().unwrap(), Duration::from_secs(10));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout} {}", String::from_utf8_lossy(&out.stderr));
+    // The UI had the terminal (here: our pipe), then runes printed the session.
+    assert!(stdout.contains("ui got quit reply"), "{stdout}");
+    assert!(stdout.lines().last().unwrap().starts_with("session "), "{stdout}");
+    assert_eq!(std::fs::read_dir(home.0.join(".runes/run")).unwrap().count(), 0);
+}
+
+#[test]
+fn the_configured_ui_is_used_and_tilde_is_expanded() {
+    let home = Home::new("config-ui");
+    script(&home, "ui.py", FAKE_UI);
+    std::fs::create_dir_all(home.0.join(".runes")).unwrap();
+    std::fs::write(home.0.join(".runes/config.json"), r#"{"ui": ["python3", "~/ui.py"]}"#).unwrap();
+    let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(10));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ui got quit reply"));
+}
+
+#[test]
+fn a_ui_that_exits_or_fails_before_connecting_leaves_nothing_behind() {
+    let home = Home::new("ui-fails");
+    for (ui, expect) in [
+        ("python3 -c pass", "exited before connecting"),
+        ("/nonexistent/ui", "failed to start"),
+    ] {
+        let out = finish(home.runes(&["--ui", ui]).spawn().unwrap(), Duration::from_secs(10));
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(expect), "{ui}: {err}");
+    }
+    assert_eq!(home.sessions(), 0, "no session for a UI that never connected");
+    assert!(!Path::new(&home.0.join(".runes/run")).read_dir().is_ok_and(|mut d| d.next().is_some()));
+}

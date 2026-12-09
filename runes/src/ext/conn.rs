@@ -14,13 +14,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch, Notify};
 
-use super::config::ExtConfig;
-use super::queue::Queue;
+use crate::settings::ExtConfig;
+use crate::queue::{self, Queue};
 use super::spec::Spec;
 use super::now_ms;
 
-/// Past this much waiting output, the extension has stopped reading. Disable it.
-pub const QUEUE_LIMIT: usize = 10 * 1024 * 1024;
 const MAX_BAD_LINES: u32 = 10;
 const MAX_TIMEOUTS: u32 = 3;
 const DEFAULT_EVENTS_MS: u64 = 3_000;
@@ -112,7 +110,7 @@ impl Ext {
             commands_timeout: Duration::from_millis(t.commands.unwrap_or(DEFAULT_COMMANDS_MS)),
             spec: OnceLock::new(),
             state: AtomicU8::new(RUNNING),
-            queue: Mutex::new(Queue::default()),
+            queue: Mutex::new(Queue::new(text_line)),
             wake: Notify::new(),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
@@ -194,7 +192,7 @@ impl Ext {
         let over = {
             let mut q = self.queue.lock().unwrap();
             f(&mut q);
-            q.bytes() > QUEUE_LIMIT
+            q.bytes() > queue::LIMIT
         };
         if over {
             self.disable("stopped reading: more than 10 MB waiting to be sent");
@@ -418,4 +416,14 @@ impl Drop for Forget<'_> {
             self.ext.notify("cancel", json!({"id": self.id}));
         }
     }
+}
+
+/// Streamed text as a `text` hook notification.
+fn text_line(ts: u64, text: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "hook",
+        "params": {"event": "text", "data": {"text": text, "ts": ts}}
+    })
+    .to_string()
 }
