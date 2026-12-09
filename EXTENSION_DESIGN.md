@@ -37,7 +37,7 @@ Everything lives in `~/.runes/`:
 
 ```
 ~/.runes/
-├── config.json         extensions (and, later, MCP servers)
+├── config.json         extensions, the UI (and, later, MCP servers)
 ├── extensions/         suggested home for extension scripts (not required)
 ├── logs/<name>.log     each extension's stderr
 └── sessions/           session logs (already implemented)
@@ -69,7 +69,8 @@ Everything lives in `~/.runes/`:
 Extensions load in the order they are listed. That order is also the order their hooks run in.
 
 `mcp_servers` is not read in v1.2: the key is ignored, so a config can already list servers.
-Names must be letters, digits, `-`, `_` or `.`, because each one becomes a log file name. An entry
+Names must be letters, digits, `-`, `_` or `.`, because each one becomes a log file name; `runes`
+is reserved. An entry
 with a bad or repeated name, or an empty `command`, is skipped with one error line. A config file
 that isn't valid JSON starts no extensions and shows why. No config file means no extensions.
 
@@ -251,8 +252,8 @@ The `ui/*` requests are not events. runes forwards them to the connected UI, whi
 implements (see [UI_DESIGN.md](UI_DESIGN.md#ui-requests-runes--ui)).
 
 `ui/confirm` and `ui/select` pause the `events` timeout while you answer, so a human is never timed
-out. If no UI is listening, or the UI can't show dialogs (plain mode), the answer is
-`{"ok": false}` / `{"choice": null}` at once. A `ui/select` answer that isn't one of the offered
+out. If no UI is listening, the answer is `{"ok": false}` / `{"choice": null}` at once; a UI that
+can't show dialogs answers that way itself. A `ui/select` answer that isn't one of the offered
 options becomes `null`.
 
 `session/append` writes this line to the session log. Resume reads only `message` lines, so custom
@@ -401,9 +402,8 @@ above.
   reported as a notice; a block as a failed `tool_end`.
 - **A command that crashes its extension** fails with "/name: extension X stopped before
   answering". Later calls say "/name is unavailable: extension X is disabled".
-- **In-process UI (until v1.3).** The TUI and plain mode get the UI protocol as Rust types:
-  `Event::Commands` stands in for `hello.commands`, `Event::UiRequest` / `Command::Answer` for
-  `ui/confirm` and `ui/select`, `Event::Notify` for `ui/notify`, and `Command::Run` (with a reply
-  channel) for the `command` request.
+- **Reaching the UI.** Since v1.3 the UI requests travel as JSON-RPC over the UI connection (see
+  [UI_DESIGN.md](UI_DESIGN.md)); a `/command` is the UI's `command` request, and the reply goes back
+  before any `turn_start` it causes.
 - **Extension processes** inherit runes' environment plus `env`. If runes dies without shutting
   down (killed, crashed), nothing kills them, but their stdin closes: exit on EOF.

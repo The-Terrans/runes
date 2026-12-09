@@ -1,7 +1,7 @@
 # UI design
 
-**Status: design only. Nothing here is implemented yet, except the in-process split described
-under "Today".**
+**Status: implemented in v1.3**, for one UI at a time (multiple clients are v1.5). Where the build
+had to pick something this design left open, see "Implementation notes (v1.3)" at the end.
 
 runes is a pure engine. It never draws anything. It broadcasts what happens (each streamed word,
 tool calls, turn start and end) and accepts commands (prompt, cancel). A UI is any program that
@@ -31,24 +31,25 @@ user sees, it belongs in the UI. See "Three parts" in [GOAL.md](GOAL.md).
 - A scripting-language terminal UI as the usual setup. That would bring back Node or Python, which
   runes exists to avoid. `runes-tui` is written in Rust.
 
-## Today and the move
+## Layout
 
-The split already exists in-process:
+The repo is a Cargo workspace with three crates:
 
-- `src/agent/` is the engine. It sends `Event`s on a channel and takes `Command`s.
-- `src/tui/` and `src/plain.rs` are UIs. They only use those events and commands.
+| Crate | Is | Depends on |
+|---|---|---|
+| `runes/` | the engine binary; draws nothing | `runes-protocol`, tokio, reqwest |
+| `runes-tui/` | the terminal UI binary; talks to the engine only through the socket | `runes-protocol`, tokio, ratatui |
+| `runes-protocol/` | the message types and JSON-RPC framing both share; no I/O, no tokio | serde |
 
-In v1.3 the boundary moves out of the process:
-
-1. The repo becomes a Cargo workspace with two binaries: `runes` (engine) and `runes-tui` (UI).
-2. `src/tui/` moves into `runes-tui` and talks to the engine through the socket, not channels.
-3. `src/plain.rs` is removed. Scripts and tests use `runes --rpc` instead.
-4. Both binaries are Rust, so the usual setup still needs no runtime.
+Plain mode is gone; scripts and tests use `runes --rpc`. Both binaries are Rust, so the usual setup
+needs no runtime.
 
 ```sh
 cargo install --path runes          # the engine
 cargo install --path runes-tui      # the terminal UI
 ```
+
+A UI in another language doesn't need `runes-protocol`; the JSON below is the whole contract.
 
 ## Two ways to connect
 
@@ -67,10 +68,14 @@ The messages are identical. Only who starts whom differs.
 }
 ```
 
-runes creates a socket at `~/.runes/run/<session-id>.sock`, starts the UI with the terminal
+runes creates a socket at `~/.runes/run/<pid>.sock`, starts the UI with the terminal
 (stdin, stdout, stderr) handed to it, and sets `RUNES_SOCKET` to the socket path. The UI draws on
 the terminal and talks to runes through the socket. A terminal UI needs stdin and stdout for the
 screen, which is why messages can't use them.
+
+runes starts the UI first and waits up to 10 s for it to connect, before creating the session or
+starting extensions. The socket file is removed as soon as the UI connects, so no other program can
+connect later. Run on its own, `runes-tui` explains how to start it and exits.
 
 `--ui <command>` overrides the config for one run, for example `runes --ui runes-tui`.
 
@@ -144,9 +149,11 @@ of 1,000. runes sends deltas live, and a snapshot only once, when a UI connects.
 
 When a UI connects, runes sends:
 
-1. `hello`: session id, model, working directory, protocol version.
-2. `snapshot`: the conversation so far, the same messages as the session log, plus the reply and
-   tools in progress if a turn is running.
+1. `hello`: session id and path, model, working directory, protocol version, extension commands,
+   and tools. It waits until every extension handshake has finished or timed out (at most 5 s), so
+   the lists are complete; with no extensions it goes out at once.
+2. `snapshot`: the conversation so far, the same messages as the session log without the system
+   prompt, plus the reply and tools in progress if a turn is running.
 3. Then live events, starting right after the snapshot. Nothing in between is missed.
 
 This is how a UI that crashed and restarted, or connected mid-turn, shows the full picture.
@@ -165,7 +172,7 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `hello` | `session_id`, `model`, `cwd`, `protocol`, `commands` | first message after connecting; `commands` lists the extensions' `/commands` as `{name, description, from}` |
+| `hello` | `session_id`, `session_path`, `model`, `cwd`, `protocol`, `commands`, `tools` | first message after connecting; `commands` lists the extensions' `/commands` and `tools` every tool the model can call, both as `{name, description, from}`; a tool's `from` is `"runes"` for built-ins |
 | `snapshot` | `messages`, `running` | conversation so far; `running` is the in-progress turn or `null` |
 | `turn_start` | `prompt` | a turn started |
 | `text` | `text` | the next piece of the reply |
@@ -174,6 +181,10 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 | `notice` | `text` | information for the user |
 | `error` | `text` | something failed |
 | `turn_end` | `outcome`, `elapsed_ms` | `done`, `cancelled`, `step_limit`, or `failed` |
+
+`running` has `prompt`, `started_ts` (ms since the epoch, so a UI shows the right timer), `text`
+(the reply so far), and `tools`: each `{id, name, args, state, summary}` with `state` one of
+`running`, `ok`, `failed`.
 
 ```json
 {"jsonrpc":"2.0","method":"event","params":{"type":"turn_start","ts":1796629546000,"prompt":"fix the test"}}
@@ -188,7 +199,7 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 | Method | Params | Result |
 |---|---|---|
 | `prompt` | `{"text": "..."}` | `{}` once accepted; an error if a turn or command is already running |
-| `command` | `{"name": "deploy", "args": "staging"}` | `{"text": "..."}` to show, or `{}`; if the extension asked for a turn, `turn_start` follows. An error if busy or unknown |
+| `command` | `{"name": "deploy", "args": "staging"}` | `{"text": "..."}` to show, or `{}`; if the extension asked for a turn, `turn_start` follows, always after this reply. An error if busy or unknown |
 | `cancel` | `{}` | `{}`; stops the running turn (it ends with `turn_end` / `cancelled`) or command |
 | `clear` | `{}` | `{}`; an error while a turn or command is running |
 | `quit` | `{}` | `{}`; runes cancels, writes the log, and exits |
@@ -239,9 +250,10 @@ An extension can let the model ask questions too: it adds a tool, such as `ask_u
 |---|---|
 | UI stops reading | Its queue grows; text merges. At 10 MB, disconnect. |
 | UI disconnects or exits | Cancel the running turn, write the log, exit. |
-| UI sends invalid JSON | Log the line and ignore it. |
+| UI sends invalid JSON | Log the line to `~/.runes/logs/runes.log` and ignore it. |
+| UI sends an unknown method or bad params | Reply with a JSON-RPC error (`-32601`, `-32602`). |
 | UI sends `prompt`, `command`, or `clear` during a turn or command | Reply with an error; the running work is unaffected. |
-| Configured `ui` fails to start | Print the error and exit. Nothing has run yet, so nothing is lost. |
+| Configured `ui` fails to start, exits before connecting, or doesn't connect within 10 s | Print the error and exit (status 1). Nothing has run yet: no session, no extensions. |
 
 ## Open questions
 
@@ -250,3 +262,22 @@ An extension can let the model ask questions too: it adds a tool, such as `ask_u
    This design says no: runes prints the config line instead.
 2. **Reconnecting** (planned for v1.6, background mode). This design exits when the UI disconnects. Keeping the engine alive so a UI can
    reattach (like `tmux attach`) needs a way to find running sessions.
+
+## Implementation notes (v1.3)
+
+Where the build had to choose something this design didn't say.
+
+- **Socket name.** `~/.runes/run/<pid>.sock` instead of `<session-id>.sock`: the UI starts before
+  the session exists, so a UI that fails leaves no session behind. The directory is mode `0700`.
+- **`snapshot.running` is always `null` for now.** The one UI connects before any turn can start.
+  runes still tracks the running turn from its events, ready for v1.5 and v1.6; runes-tui already
+  draws it (tested).
+- **Exit status.** No UI configured, or a UI that never connects: exit 1. Otherwise 0. With `--rpc`,
+  stdout carries protocol lines only; elsewhere runes prints `session <id> · <path>` after the UI
+  has exited.
+- **Reserved name.** An extension can't be named `runes`, since `hello.tools` uses it for built-ins.
+- **Engine and TUI slash commands.** Extensions still can't take `help`, `tools`, `session`, `clear`,
+  `quit`, `q`, or `exit`, so runes-tui never has to hide one; its "hidden command" warning isn't
+  needed yet.
+- **`ui_prompt` and timeouts** live in runes, as designed; runes-tui only draws questions. It shows
+  them in the transcript and takes `y`/`n` or `↑`/`↓` + `Enter`, `1`–`9`, and `Esc`.

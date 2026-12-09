@@ -87,39 +87,27 @@ A UI is not an extension: they connect differently and do different jobs. See
 
 ## Events
 
-What runes reports while it works. Today's events are built; the rest are designed but not built.
+What runes reports while it works, and what it accepts. All of it is built.
 
-### Built (v1.2, `src/agent/protocol.rs`)
+### For UIs (v1.3, [UI_DESIGN.md](UI_DESIGN.md), types in `runes-protocol`)
 
 | Event | Waits for an answer? | Data | When |
 |---|---|---|---|
-| `TurnStart` | no | prompt | a turn starts (typed, or from a `/command`) |
-| `Text` | no | text | each piece of the reply |
-| `ToolStart` | no | id, name, args | a tool starts |
-| `ToolEnd` | no | id, ok, summary | a tool finishes |
-| `Notice` | no | text | information, e.g. "skipped 2 tool calls" |
-| `Error` | no | text | something failed |
-| `TurnEnd` | no | elapsed, outcome | always last in a turn; outcome is `done`, `cancelled`, `step_limit`, or `failed` |
-| `Commands` | no | name, description, from | extensions' `/commands`, once their handshakes finish |
-| `UiRequest` | yes, up to 60 s | id, from, confirm or select | an extension's `ui/confirm` or `ui/select` |
-| `Notify` | no | from, level, text | an extension's `ui/notify` |
-
-Commands the engine accepts: `Prompt` (text, plus a cancel switch), `Run` (an extension's
-`/command`, with a cancel switch and a reply), `Answer` (to a `UiRequest`), and `Clear`.
-
-### Designed for UIs (v1.3, [UI_DESIGN.md](UI_DESIGN.md))
-
-| Event | Waits for an answer? | New? | Data |
-|---|---|---|---|
-| `hello` | no | new | session id, model, cwd, protocol version, extension `/commands` |
-| `snapshot` | no | new | conversation so far, plus the turn in progress |
-| `turn_start` | no | new | the prompt |
-| `text`, `tool_start`, `tool_end`, `notice`, `error`, `turn_end` | no | same as built | same data |
+| `hello` | no | session id and path, model, cwd, protocol version, extension `/commands`, tools with their source | first, once extension handshakes are done |
+| `snapshot` | no | conversation so far (no system prompt), plus the turn in progress | right after `hello` |
+| `turn_start` | no | the prompt | a turn starts (typed, or from a `/command`) |
+| `text` | no | text | each piece of the reply |
+| `tool_start` | no | id, name, args | a tool starts |
+| `tool_end` | no | id, ok, summary | a tool finishes |
+| `notice` | no | text | information, e.g. "skipped 2 tool calls" |
+| `error` | no | text | something failed |
+| `turn_end` | no | outcome, elapsed_ms | always last in a turn; outcome is `done`, `cancelled`, `step_limit`, or `failed` |
 
 Every event also carries a `ts` timestamp. Commands: `prompt`, `command` (runs an extension's
-`/command`), `cancel`, `clear`, `quit`.
+`/command`), `cancel`, `clear`, `quit`. Inside runes the engine still uses Rust enums
+(`runes/src/agent/protocol.rs`); `runes/src/ui/` translates them to the wire.
 
-### UI requests (built in-process in v1.2; over the wire in v1.3; not events)
+### UI requests (v1.2–v1.3, not events)
 
 An extension asks runes, and runes forwards the request to the UI. Every UI implements all three,
 which is what lets one UI replace another.
@@ -130,7 +118,7 @@ which is what lets one UI replace another.
 | `ui/select` | yes, up to 60 s | a list to pick from | the choice, or `null` |
 | `ui/notify` | no | a short message | none |
 
-### Built for extensions (v1.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
+### For extensions (v1.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 
 | Event | Waits for an answer? | Extension can |
 |---|---|---|
@@ -144,21 +132,13 @@ which is what lets one UI replace another.
 
 ### Gap between built and designed
 
-For UIs (v1.3):
-
-- The engine sends `turn_start` now, but not `hello` or `snapshot`.
-- Events to extensions carry `ts`; the in-process events to the TUI don't yet.
-- Commands, UI requests, and their answers are Rust types on channels, not JSON-RPC. `Commands`
-  stands in for `hello.commands`. There is no `quit` command; the UI just stops.
-- The TUI still marks a typed prompt's start itself when Enter is pressed.
-
-For extensions (v1.2):
-
+- `snapshot.running` is always `null` in v1.3: the one UI connects before any turn can start. The
+  tracking behind it is built and tested, ready for v1.5 and v1.6.
+- The socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: the UI starts before the session
+  exists, and the file is removed as soon as the UI connects.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
-- `/tools` lists only built-in tools. Extension tools reach the model but aren't listed, because
-  no event tells the UI about them.
-- Where the build chose something the design left open, see "Implementation notes (v1.2)" in
-  [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md).
+- Where a build chose something its design left open, see "Implementation notes" in
+  [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md) and [UI_DESIGN.md](UI_DESIGN.md).
 
 ## Milestones
 
@@ -167,7 +147,7 @@ For extensions (v1.2):
 - [x] **v1.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
 - [x] **v1.2** — extension host: stdio JSON-RPC, 7 hooks, timeouts and cancel, crash isolation
       (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
-- [ ] **v1.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
+- [x] **v1.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
       plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
 - [ ] **v1.4** — compaction when the transcript passes a token budget
 - [ ] **v1.5** — multiple clients: several UIs on one session (first answer to a `ui/*` request

@@ -1,8 +1,10 @@
 # runes — rust harness
 
-A small coding agent in Rust. One static binary, no runtime, no `node_modules`.
+A small coding agent in Rust. Two small binaries, no runtime, no `node_modules`:
+`runes`, the engine, which draws nothing, and `runes-tui`, the terminal UI it starts.
 
-**Status: v1.2.** Extensions over stdio JSON-RPC, full-screen terminal UI with `Esc` to stop a turn,
+**Status: v1.3.** Engine and UI are separate programs talking JSON-RPC over a socket (or stdio with
+`--rpc`). Extensions over stdio JSON-RPC, full-screen terminal UI with `Esc` to stop a turn,
 streaming agent loop, 4 tools, session resume.
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
@@ -10,9 +12,17 @@ See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out
 ## Build and run
 
 ```sh
-cargo build --release      # ~3.1 MB binary
-./target/release/runes
+cargo build --release      # target/release/runes (~3.0 MB) and runes-tui (~1.0 MB)
+cargo install --path runes && cargo install --path runes-tui    # or put both on PATH
 ```
+
+runes needs to know its UI. Once, in `~/.runes/config.json`:
+
+```json
+{ "ui": ["runes-tui"] }
+```
+
+or per run: `runes --ui runes-tui`. Without either, runes prints that hint and exits.
 
 Point it at any OpenAI-compatible endpoint:
 
@@ -20,19 +30,27 @@ Point it at any OpenAI-compatible endpoint:
 export RUNES_BASE_URL=https://api.openai.com/v1   # or ollama, openrouter, llama.cpp, ...
 export RUNES_API_KEY=sk-...
 export RUNES_MODEL=gpt-4o-mini
-./target/release/runes
+runes
 ```
 
 | Flag | Meaning |
 |---|---|
 | `-m, --model <name>` | model id |
 | `-r, --resume <id>` | resume a session |
-| `-c, --continue` | resume the most recent session |
+| `-c, --continue` | resume the newest session started in this directory |
 | `-C, --cwd <path>` | working directory for tools |
+| `--ui <command>` | start this UI instead of the configured one |
+| `--rpc` | no UI: speak the UI protocol on stdin/stdout, for editors and scripts |
 | `-h, --help` | usage |
 
-In-session: `/help`, `/tools`, `/session`, `/clear`, `/quit`, plus any `/commands` extensions add
-(`/help` lists them).
+In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/quit` (sent to runes),
+plus any `/commands` extensions add (`/help` lists them).
+
+### Other UIs
+
+Any program can be the UI: set `"ui"` to it, and it gets the terminal plus a socket path in
+`RUNES_SOCKET`. Or start `runes --rpc` from your program and talk on its stdin/stdout. The protocol
+is in [UI_DESIGN.md](UI_DESIGN.md); Rust types for it are in `runes-protocol`.
 
 ### Extensions
 
@@ -68,12 +86,11 @@ disabled with one warning line, and the turn carries on. Protocol: [EXTENSION_DE
 | `Ctrl+C` | stop the turn, else clear the input, else quit |
 | `Ctrl+D` | quit (empty input) |
 
-When stdin or stdout is not a terminal (pipes, scripts), runes falls back to a plain
-line-by-line mode with the same commands.
-
 ## What works
 
-- Full-screen TUI: conversation, input box, status bar with elapsed time
+- Engine and UI as separate programs: `hello`, a snapshot of the conversation, then live events
+  with timestamps; a frozen UI is cut off at 10 MB and never stalls the engine
+- Full-screen TUI (`runes-tui`): conversation, input box, status bar with elapsed time
 - `Esc` stops a turn mid-reply or mid-tool. The partial reply is kept, tool calls that never ran
   get a "cancelled" result, and the next prompt works normally
 - SSE streaming with text shown as it arrives
@@ -92,9 +109,10 @@ line-by-line mode with the same commands.
 ## Test
 
 ```sh
-cargo test                                   # 78 tests: agent, extensions (needs python3), tools, SSE, TUI
+cargo test                                   # 106 tests: engine, UI server, CLI, protocol, TUI (needs python3)
+cargo build
 python3 scripts/mock_provider.py &           # fake OpenAI server on :8799
-RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes
+RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes --ui ./target/debug/runes-tui
 ```
 
 With the mock running, any prompt triggers a `read Cargo.toml` tool call, a prompt containing
@@ -103,28 +121,30 @@ for trying extensions such as `guard.py` (`bash: rm -rf build` gets blocked).
 
 ## Layout
 
+A Cargo workspace with three crates:
+
 ```
-src/main.rs        arg parsing, starts the agent task and a front-end
-src/agent/         the turn loop: stream → run tools → repeat, with cancellation; events and commands
-src/ext/           extension host: config, processes, queues, hooks, requests
-src/provider.rs    SSE client, transcript types, delta accumulation
-src/tools.rs       read / write / edit / bash
-src/session.rs     JSONL append + resume
-src/commands.rs    slash commands and help text
-src/tui/           full-screen UI: app state, input editor, wrapping, drawing
-src/plain.rs       line-by-line UI for pipes
-examples/extensions/  guard.py, notify_done.py
+runes/                 the engine binary
+  src/main.rs          arg parsing; starts the UI, the session, the agent, the UI server
+  src/agent/           the turn loop: stream → run tools → repeat, with cancellation
+  src/ext/             extension host: processes, hooks, tools and commands, requests
+  src/ui/              UI protocol server: socket / --rpc, hello, snapshot, queue and writer
+  src/provider.rs      SSE client, delta accumulation
+  src/tools.rs         read / write / edit / bash
+  src/session.rs       JSONL append + resume
+  src/settings.rs      ~/.runes/config.json
+  tests/cli.rs         the binary: finding the UI, --rpc, launching a UI
+runes-tui/             the terminal UI binary: socket client, app state, input editor, drawing
+runes-protocol/        message types and JSON-RPC framing shared by both (no I/O, no tokio)
+examples/extensions/   guard.py, notify_done.py
 ```
 
-The agent runs in its own task and never prints. It sends events (text, tool start/end, turn end)
-over a channel, and the TUI or plain mode draws them. Extensions get the same events through the
-host, each from its own queue.
+The agent runs in its own task and never prints. Its events go to the UI server, which sends them
+to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **Pure engine** — no built-in UI; the TUI moves out into a separate `runes-tui` program,
-   see [UI_DESIGN.md](UI_DESIGN.md)
-2. **Compaction** — summarize when the transcript passes a token budget
-3. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching
-4. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
+1. **Compaction** — summarize when the transcript passes a token budget
+2. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching
+3. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
    see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md)
