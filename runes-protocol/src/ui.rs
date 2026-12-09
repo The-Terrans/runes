@@ -1,0 +1,270 @@
+//! What runes and a UI say to each other: events, commands, and UI requests.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::Msg;
+
+/// Protocol version, sent in `hello`.
+pub const PROTOCOL: u32 = 1;
+
+/// JSON-RPC method names.
+pub mod method {
+    /// runes → UI notification carrying a `Broadcast`.
+    pub const EVENT: &str = "event";
+    pub const PROMPT: &str = "prompt";
+    pub const COMMAND: &str = "command";
+    pub const CANCEL: &str = "cancel";
+    pub const CLEAR: &str = "clear";
+    pub const QUIT: &str = "quit";
+    pub const CONFIRM: &str = "ui/confirm";
+    pub const SELECT: &str = "ui/select";
+    pub const NOTIFY: &str = "ui/notify";
+}
+
+/// The `params` of an `event` notification: `{"type": ..., "ts": ..., ...fields}`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Broadcast {
+    /// Milliseconds since the Unix epoch.
+    pub ts: u64,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// First message after connecting.
+    Hello(Hello),
+    /// The conversation so far; sent once, right after `hello`.
+    Snapshot(Snapshot),
+    TurnStart { prompt: String },
+    /// The next piece of the reply.
+    Text { text: String },
+    ToolStart { id: String, name: String, args: Value },
+    ToolEnd { id: String, ok: bool, summary: String },
+    Notice { text: String },
+    Error { text: String },
+    TurnEnd { outcome: Outcome, elapsed_ms: u64 },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Hello {
+    pub session_id: String,
+    pub session_path: String,
+    pub model: String,
+    pub cwd: String,
+    pub protocol: u32,
+    /// Extensions' `/commands`.
+    pub commands: Vec<CommandInfo>,
+    /// Every tool the model can call. `from` is "runes" for built-ins.
+    pub tools: Vec<ToolInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CommandInfo {
+    pub name: String,
+    pub description: String,
+    /// The extension that added it.
+    pub from: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ToolInfo {
+    pub name: String,
+    pub description: String,
+    /// "runes" for built-in tools, else the extension's name.
+    pub from: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// The session log's messages, without the system prompt.
+    pub messages: Vec<Msg>,
+    /// The turn in progress, or `null`.
+    pub running: Option<Running>,
+}
+
+/// A turn in progress, for a UI that connects mid-turn.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Running {
+    pub prompt: String,
+    /// When the turn started, in ms since the Unix epoch.
+    pub started_ts: u64,
+    /// Reply text so far.
+    pub text: String,
+    pub tools: Vec<RunningTool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RunningTool {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+    pub state: ToolState,
+    pub summary: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolState {
+    Running,
+    Ok,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Done,
+    Cancelled,
+    StepLimit,
+    Failed,
+}
+
+// ------------------------------------------------------- commands (UI → runes)
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PromptParams {
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CommandParams {
+    pub name: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+/// Result of `command`. A turn, if the extension asked for one, follows as `turn_start`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct CommandResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+// ---------------------------------------------------- UI requests (runes → UI)
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ConfirmParams {
+    pub text: String,
+    pub from: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ConfirmReply {
+    pub ok: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SelectParams {
+    pub title: String,
+    pub options: Vec<String>,
+    pub from: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SelectReply {
+    pub choice: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct NotifyParams {
+    pub text: String,
+    pub level: String,
+    pub from: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn broadcasts_match_the_documented_shape() {
+        let b = Broadcast {
+            ts: 1796629546900,
+            event: Event::ToolStart {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: json!({"command": "cargo test"}),
+            },
+        };
+        let v = serde_json::to_value(&b).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "tool_start", "ts": 1796629546900u64, "id": "c1", "name": "bash",
+                   "args": {"command": "cargo test"}})
+        );
+        assert_eq!(serde_json::from_value::<Broadcast>(v).unwrap(), b);
+
+        let end = json!({"type": "turn_end", "ts": 1, "outcome": "step_limit", "elapsed_ms": 4200});
+        let b: Broadcast = serde_json::from_value(end.clone()).unwrap();
+        assert_eq!(
+            b.event,
+            Event::TurnEnd {
+                outcome: Outcome::StepLimit,
+                elapsed_ms: 4200
+            }
+        );
+        assert_eq!(serde_json::to_value(&b).unwrap(), end);
+    }
+
+    #[test]
+    fn hello_and_snapshot_round_trip() {
+        let hello = Broadcast {
+            ts: 5,
+            event: Event::Hello(Hello {
+                session_id: "1".into(),
+                session_path: "/s/1.jsonl".into(),
+                model: "m".into(),
+                cwd: "/w".into(),
+                protocol: PROTOCOL,
+                commands: vec![CommandInfo {
+                    name: "deploy".into(),
+                    description: "Deploy".into(),
+                    from: "ops".into(),
+                }],
+                tools: vec![ToolInfo {
+                    name: "read".into(),
+                    description: "Read".into(),
+                    from: "runes".into(),
+                }],
+            }),
+        };
+        let v = serde_json::to_value(&hello).unwrap();
+        assert_eq!(v["type"], "hello");
+        assert_eq!(v["commands"][0]["from"], "ops");
+        assert_eq!(serde_json::from_value::<Broadcast>(v).unwrap(), hello);
+
+        let snap = Broadcast {
+            ts: 6,
+            event: Event::Snapshot(Snapshot {
+                messages: vec![Msg::user("hi")],
+                running: Some(Running {
+                    prompt: "hi".into(),
+                    started_ts: 4,
+                    text: "Hel".into(),
+                    tools: vec![RunningTool {
+                        id: "c1".into(),
+                        name: "read".into(),
+                        args: json!({"path": "a"}),
+                        state: ToolState::Ok,
+                        summary: "1 line".into(),
+                    }],
+                }),
+            }),
+        };
+        let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(v["running"]["tools"][0]["state"], "ok");
+        assert_eq!(serde_json::from_value::<Broadcast>(v).unwrap(), snap);
+    }
+
+    #[test]
+    fn select_reply_keeps_null_and_command_result_omits_it() {
+        let v = serde_json::to_value(SelectReply { choice: None }).unwrap();
+        assert_eq!(v, json!({"choice": null}));
+        assert_eq!(serde_json::to_value(CommandResult::default()).unwrap(), json!({}));
+    }
+}
