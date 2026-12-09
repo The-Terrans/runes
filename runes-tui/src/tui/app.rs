@@ -629,6 +629,44 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_mid_turn_shows_the_running_turn_and_its_timer() {
+        use runes_protocol::ui::{RunningTool, Snapshot};
+        let mut app = App::new();
+        app.apply(Event::Snapshot(Snapshot {
+            messages: vec![Msg::user("earlier")],
+            running: Some(Running {
+                prompt: "now".into(),
+                started_ts: now_ms() - 5_000,
+                text: "half a rep".into(),
+                tools: vec![RunningTool {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    args: serde_json::json!({"command": "make"}),
+                    state: WireState::Running,
+                    summary: String::new(),
+                }],
+            }),
+        }));
+        assert!(matches!(&app.entries[0], Entry::User(t) if t == "earlier"));
+        assert!(matches!(&app.entries[2], Entry::User(t) if t == "now"));
+        assert!(matches!(&app.entries[3], Entry::Assistant(t) if t == "half a rep"));
+        assert!(matches!(&app.entries[4], Entry::Tool { label, state: ToolState::Running, .. } if label == "bash make"));
+        let shown = app.busy.unwrap().elapsed();
+        assert!(shown >= Duration::from_millis(4_900) && shown < Duration::from_secs(7), "{shown:?}");
+    }
+
+    #[test]
+    fn a_command_reply_ends_busy_and_its_turn_start_resumes_it() {
+        let mut app = App::new();
+        app.start_turn("/deploy".into());
+        app.command_done(Ok(Some("deploying".into())));
+        assert!(app.busy.is_none());
+        assert!(matches!(app.entries.last(), Some(Entry::Notice(t)) if t == "deploying"));
+        app.apply(Event::TurnStart { prompt: "Deploy it".into() });
+        assert!(app.busy.is_some());
+    }
+
+    #[test]
     fn page_up_stops_following_and_page_down_resumes() {
         let mut app = App::new();
         app.scroll.total = 100;
