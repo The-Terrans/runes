@@ -328,6 +328,45 @@ async fn provider_error_ends_turn_as_failed() {
     assert_eq!(outcome(&events), Outcome::Failed);
 }
 
+#[tokio::test]
+async fn resumed_sessions_get_a_fresh_system_prompt_first() {
+    let (url, seen) = fake_provider(vec![vec![text("again")]]).await;
+    let dir = tmp("resume-system");
+    let cfg = Config {
+        base_url: url,
+        api_key: String::new(),
+        model: "mock".into(),
+    };
+    let session = Session::create_in(&dir.join("sessions"), "mock", &dir)
+        .await
+        .unwrap();
+    // As loaded from a session log: no system prompt, or a stale one from elsewhere.
+    let history = vec![
+        Msg::system("stale prompt from another directory"),
+        Msg::user("hi"),
+        Msg::text(Role::Assistant, "hello"),
+    ];
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut agent = Agent::new(cfg, history, dir.clone(), session, Host::empty(tx));
+
+    agent.prompt("again", never_cancel()).await;
+    let body = &seen.lock().unwrap()[0];
+    let roles: Vec<_> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+    let system = body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains(&format!("Working directory: {}", dir.display())), "{system}");
+
+    // The system prompt is rebuilt each run, never logged.
+    let log = std::fs::read_to_string(agent.session.path()).unwrap();
+    assert!(!log.contains("\"role\":\"system\""), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn dangling_tool_calls_get_results_in_place() {
     let call = |id: &str| ToolCall {

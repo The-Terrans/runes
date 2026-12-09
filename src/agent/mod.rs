@@ -89,9 +89,10 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
 
 impl Agent {
     pub fn new(cfg: Config, mut msgs: Vec<Msg>, cwd: PathBuf, session: Session, host: Arc<Host>) -> Self {
-        if msgs.is_empty() {
-            msgs.push(Msg::system(system_prompt(&cwd)));
-        }
+        // The system prompt is never logged: build it fresh for this run's cwd, and put it
+        // first, also on resume. Drop any stale one the history carried.
+        msgs.retain(|m| m.role != Role::System);
+        msgs.insert(0, Msg::system(system_prompt(&cwd)));
         let repaired = close_dangling_tool_calls(&mut msgs);
         if repaired > 0 {
             host.emit(Event::Notice(format!(
