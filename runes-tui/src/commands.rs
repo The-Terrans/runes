@@ -1,4 +1,5 @@
-//! Slash commands and help text, shared by the TUI and the plain REPL.
+//! Slash commands and help text. runes-tui routes `/name` itself: its own
+//! commands first, then runes' (`/clear`, `/quit`), then extensions' from `hello`.
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Slash {
@@ -9,9 +10,6 @@ pub enum Slash {
     Clear,
     Unknown(String),
 }
-
-/// Names the front-ends handle themselves. Extensions can't register these.
-pub const BUILTIN: &[&str] = &["quit", "q", "exit", "help", "tools", "session", "clear"];
 
 /// A valid command name: what `parse` accepts after the slash.
 pub fn valid_name(name: &str) -> bool {
@@ -56,26 +54,17 @@ pub fn help(extra: &[(String, String)]) -> String {
     out
 }
 
-pub const HELP: &str = "runes — a small coding agent
+pub const HELP: &str = "runes-tui — the terminal UI for runes
 
-usage: runes [options]
-
-options:
-  -m, --model <name>    model id (env RUNES_MODEL)
-  -r, --resume <id>     resume a session by id
-  -c, --continue        resume the most recent session
-  -C, --cwd <path>      working directory for tools (default: cwd)
-  -h, --help            this text
-
-env:
-  RUNES_BASE_URL   OpenAI-compatible base url (default https://api.openai.com/v1)
-  RUNES_API_KEY    bearer token (falls back to OPENAI_API_KEY)
-  RUNES_MODEL      model id
+runes starts it: run `runes --ui runes-tui`, or set { \"ui\": [\"runes-tui\"] } in
+~/.runes/config.json and run `runes`. runes options (-m, -r, -c, -C) go to runes.
 
 commands:
-  /help  /tools  /session  /clear  /quit
+  /help  /tools  /session    shown here, by runes-tui
+  /clear  /quit              sent to runes
+  /<name> [args]             an extension's command
 
-keys (full-screen mode):
+keys:
   Enter          send
   Alt+Enter      new line (also Ctrl+J)
   Esc            stop the running turn
@@ -83,8 +72,7 @@ keys (full-screen mode):
   PgUp / PgDn    scroll the conversation
   Ctrl+C         stop the turn, else clear the input, else quit
   Ctrl+D         quit when the input is empty
-
-Piped input (not a terminal) uses a plain line-by-line mode instead.";
+  y / n, Up / Down + Enter, Esc   answer an extension's question";
 
 #[cfg(test)]
 mod tests {

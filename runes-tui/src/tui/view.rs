@@ -8,8 +8,7 @@ use ratatui::Frame;
 
 use super::app::{App, Entry, ToolState};
 use super::wrap::{clip, width, wrap, wrap_cursor};
-use crate::agent::UiRequest;
-use crate::Info;
+use super::app::Question;
 
 const MAX_INPUT_ROWS: usize = 8;
 const PROMPT: &str = "❯ ";
@@ -18,7 +17,7 @@ fn dim() -> Style {
     Style::new().fg(Color::DarkGray)
 }
 
-pub fn draw(frame: &mut Frame, app: &mut App, info: &Info) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let input_width = (area.width as usize).saturating_sub(width(PROMPT)).max(1);
     let (input_lines, (cur_row, cur_col)) =
@@ -33,7 +32,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, info: &Info) {
     ])
     .areas(area);
 
-    draw_header(frame, header, app, info);
+    draw_header(frame, header, app);
     draw_transcript(frame, body, app);
 
     // Input box: a rule on top, then the text. Scroll it so the cursor stays visible.
@@ -63,13 +62,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, info: &Info) {
     draw_footer(frame, footer, app);
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, app: &App, info: &Info) {
-    let left = format!(
-        " runes · {} · {} · {}",
-        info.model,
-        info.short_cwd(),
-        info.session_id
-    );
+fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+    let left = match &app.hello {
+        Some(h) => format!(" runes · {} · {} · {}", h.model, short_path(&h.cwd), h.session_id),
+        None => " runes · starting…".to_string(),
+    };
     let (right, style) = match app.busy {
         Some(start) => (
             format!("● working {:.1}s ", start.elapsed().as_secs_f64()),
@@ -86,6 +83,14 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, info: &Info) {
         Span::styled(right, style),
     ]);
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// A path with the home directory shortened to `~`.
+fn short_path(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+        _ => path.to_string(),
+    }
 }
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -108,8 +113,8 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(q) = app.pending.front() {
         let hint = match &q.request {
-            UiRequest::Confirm { .. } => format!(" {} asks · y yes · n or Esc no", q.from),
-            UiRequest::Select { options, .. } => format!(
+            Question::Confirm { .. } => format!(" {} asks · y yes · n or Esc no", q.from),
+            Question::Select { options, .. } => format!(
                 " ↑↓ choose · Enter pick: {} · 1-9 pick · Esc none",
                 options.get(q.selected).map_or("", String::as_str)
             ),

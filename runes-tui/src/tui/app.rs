@@ -8,9 +8,10 @@ use serde_json::Value;
 
 use super::input::Editor;
 use super::wrap::sanitize;
-use crate::agent::{CommandInfo, Event, Outcome, UiReply, UiRequest};
+use runes_protocol::ui::{CommandInfo, Event, Hello, Outcome, Running, ToolState as WireState};
+use runes_protocol::{Msg, Role};
+
 use crate::commands::{self, Slash};
-use crate::provider::{Msg, Role};
 
 pub enum Entry {
     User(String),
@@ -44,14 +45,27 @@ pub enum Action {
     /// Run an extension's `/command`.
     Run { name: String, args: String },
     /// Answer the extension question with this id.
-    Answer { id: u64, reply: UiReply },
+    Answer { id: u64, reply: Answer },
+}
+
+/// What an extension asks the user, from `ui/confirm` or `ui/select`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Question {
+    Confirm { text: String },
+    Select { title: String, options: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Confirm(bool),
+    Select(Option<String>),
 }
 
 /// An extension question waiting for the user.
 pub struct Pending {
     pub id: u64,
     pub from: String,
-    pub request: UiRequest,
+    pub request: Question,
     /// Highlighted option of a `Select`.
     pub selected: usize,
 }
@@ -76,7 +90,9 @@ pub struct App {
     pub flash: Option<String>,
     /// Extension questions, oldest first. The first one takes the keyboard.
     pub pending: VecDeque<Pending>,
-    /// Extension `/commands`, from `Event::Commands`.
+    /// Who we're talking to; `None` until `hello` arrives.
+    pub hello: Option<Hello>,
+    /// Extension `/commands`, from `hello`.
     pub commands: Vec<CommandInfo>,
 }
 
@@ -94,6 +110,7 @@ impl App {
             busy: None,
             flash: None,
             pending: VecDeque::new(),
+            hello: None,
             commands: Vec::new(),
         }
     }
@@ -143,34 +160,25 @@ impl App {
         }
     }
 
-    /// Apply one agent event to the transcript.
+    /// Apply one event from runes to the transcript.
     pub fn apply(&mut self, ev: Event) {
         match ev {
+            Event::Hello(h) => {
+                self.commands = h.commands.clone();
+                self.hello = Some(h);
+            }
+            Event::Snapshot(snap) => {
+                self.load_history(&snap.messages);
+                if let Some(r) = snap.running {
+                    self.show_running(r);
+                }
+            }
             // A `/command` can start a turn; a typed prompt already marked us busy.
             Event::TurnStart { .. } => {
                 self.busy.get_or_insert_with(Instant::now);
             }
-            Event::Commands(list) => self.commands = list,
-            Event::UiRequest { id, from, request } => {
-                self.entries.push(Entry::Question(question_text(&from, &request)));
-                self.pending.push_back(Pending {
-                    id,
-                    from,
-                    request,
-                    selected: 0,
-                });
-                self.scroll.follow = true;
-            }
-            Event::Notify { from, level, text } => {
-                let line = sanitize(&format!("{from}: {text}"));
-                self.entries.push(if level == "error" {
-                    Entry::Error(line)
-                } else {
-                    Entry::Notice(line)
-                });
-            }
-            Event::Text(t) => {
-                let t = sanitize(&t);
+            Event::Text { text } => {
+                let t = sanitize(&text);
                 match self.entries.last_mut() {
                     Some(Entry::Assistant(text)) => text.push_str(&t),
                     _ => self.entries.push(Entry::Assistant(t)),
@@ -178,7 +186,7 @@ impl App {
             }
             Event::ToolStart { id, name, args } => self.entries.push(Entry::Tool {
                 id,
-                label: tool_label(&name, &args),
+                label: tool_label(&name, &args.to_string()),
                 state: ToolState::Running,
             }),
             Event::ToolEnd { id, ok, summary } => {
@@ -192,39 +200,80 @@ impl App {
                     },
                 );
             }
-            Event::Notice(n) => self.entries.push(Entry::Notice(sanitize(&n))),
-            Event::Error(e) => self.entries.push(Entry::Error(sanitize(&e))),
-            Event::TurnEnd { elapsed, outcome } => {
+            Event::Notice { text } => self.entries.push(Entry::Notice(sanitize(&text))),
+            Event::Error { text } => self.entries.push(Entry::Error(sanitize(&text))),
+            Event::TurnEnd { outcome, elapsed_ms } => {
                 self.busy = None;
                 self.flash = None; // e.g. "stopping…" is done
+                let elapsed = Duration::from_millis(elapsed_ms);
                 self.entries.push(Entry::TurnEnd(turn_summary(elapsed, outcome)));
             }
         }
     }
 
-    /// The agent task is gone; never leave the UI stuck on "working".
-    pub fn agent_gone(&mut self) {
-        if self.busy.take().is_some() {
-            self.entries
-                .push(Entry::Error("the agent stopped unexpectedly".into()));
+    /// A turn that was already running when we connected.
+    fn show_running(&mut self, r: Running) {
+        let age = Duration::from_millis(now_ms().saturating_sub(r.started_ts));
+        self.busy = Some(Instant::now().checked_sub(age).unwrap_or_else(Instant::now));
+        self.entries.push(Entry::User(sanitize(&r.prompt)));
+        if !r.text.is_empty() {
+            self.entries.push(Entry::Assistant(sanitize(&r.text)));
+        }
+        for t in r.tools {
+            let summary = sanitize(&t.summary);
+            self.entries.push(Entry::Tool {
+                id: t.id,
+                label: tool_label(&t.name, &t.args.to_string()),
+                state: match t.state {
+                    WireState::Running => ToolState::Running,
+                    WireState::Ok => ToolState::Ok(summary),
+                    WireState::Failed => ToolState::Failed(summary),
+                },
+            });
         }
     }
 
-    /// The engine answered a `/command`. If no turn follows, we're idle again.
-    pub fn command_done(&mut self, result: Result<crate::agent::RunReply, String>) {
+    /// `ui/confirm` or `ui/select` from an extension. Answer with `Action::Answer`.
+    pub fn question(&mut self, id: u64, from: String, request: Question) {
+        self.entries.push(Entry::Question(question_text(&from, &request)));
+        self.pending.push_back(Pending {
+            id,
+            from,
+            request,
+            selected: 0,
+        });
+        self.scroll.follow = true;
+    }
+
+    /// `ui/notify` from an extension.
+    pub fn notify(&mut self, from: &str, level: &str, text: &str) {
+        let line = sanitize(&format!("{from}: {text}"));
+        self.entries.push(if level == "error" {
+            Entry::Error(line)
+        } else {
+            Entry::Notice(line)
+        });
+    }
+
+    /// The connection to runes is gone; never leave the UI stuck on "working".
+    pub fn disconnected(&mut self) {
+        self.busy = None;
+        self.entries.push(Entry::Error("runes stopped".into()));
+    }
+
+    /// A request was refused, e.g. a prompt while runes was busy.
+    pub fn refused(&mut self, why: &str) {
+        self.busy = None;
+        self.entries.push(Entry::Error(sanitize(why)));
+    }
+
+    /// runes answered a `/command`. If a turn follows, its `turn_start` marks us busy again.
+    pub fn command_done(&mut self, result: Result<Option<String>, String>) {
+        self.busy = None;
         match result {
-            Err(e) => {
-                self.entries.push(Entry::Error(sanitize(&e)));
-                self.busy = None;
-            }
-            Ok(r) => {
-                if let Some(text) = r.text {
-                    self.entries.push(Entry::Notice(sanitize(&text)));
-                }
-                if !r.turn {
-                    self.busy = None;
-                }
-            }
+            Err(e) => self.entries.push(Entry::Error(sanitize(&e))),
+            Ok(Some(text)) => self.entries.push(Entry::Notice(sanitize(&text))),
+            Ok(None) => {}
         }
     }
 
@@ -332,12 +381,12 @@ impl App {
             return None;
         }
         let reply = match &q.request {
-            UiRequest::Confirm { .. } => match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => UiReply::Confirm(true),
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => UiReply::Confirm(false),
+            Question::Confirm { .. } => match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => Answer::Confirm(true),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => Answer::Confirm(false),
                 _ => return Some(Action::None),
             },
-            UiRequest::Select { options, .. } => match key.code {
+            Question::Select { options, .. } => match key.code {
                 KeyCode::Up => {
                     q.selected = q.selected.saturating_sub(1);
                     return Some(Action::None);
@@ -346,24 +395,24 @@ impl App {
                     q.selected = (q.selected + 1).min(options.len().saturating_sub(1));
                     return Some(Action::None);
                 }
-                KeyCode::Enter => UiReply::Select(options.get(q.selected).cloned()),
+                KeyCode::Enter => Answer::Select(options.get(q.selected).cloned()),
                 KeyCode::Char(c @ '1'..='9') => {
                     let i = c as usize - '1' as usize;
                     match options.get(i) {
-                        Some(o) => UiReply::Select(Some(o.clone())),
+                        Some(o) => Answer::Select(Some(o.clone())),
                         None => return Some(Action::None),
                     }
                 }
-                KeyCode::Esc => UiReply::Select(None),
+                KeyCode::Esc => Answer::Select(None),
                 _ => return Some(Action::None),
             },
         };
         let q = self.pending.pop_front()?;
         let said = match &reply {
-            UiReply::Confirm(true) => "yes".to_string(),
-            UiReply::Confirm(false) => "no".to_string(),
-            UiReply::Select(Some(c)) => c.clone(),
-            UiReply::Select(None) => "nothing".to_string(),
+            Answer::Confirm(true) => "yes".to_string(),
+            Answer::Confirm(false) => "no".to_string(),
+            Answer::Select(Some(c)) => c.clone(),
+            Answer::Select(None) => "nothing".to_string(),
         };
         self.entries
             .push(Entry::Notice(sanitize(&format!("you answered {}: {said}", q.from))));
@@ -435,10 +484,10 @@ fn first_line(s: &str) -> String {
         .to_string()
 }
 
-fn question_text(from: &str, request: &UiRequest) -> String {
+fn question_text(from: &str, request: &Question) -> String {
     let text = match request {
-        UiRequest::Confirm { text } => format!("{from} asks: {text}"),
-        UiRequest::Select { title, options } => {
+        Question::Confirm { text } => format!("{from} asks: {text}"),
+        Question::Select { title, options } => {
             let mut s = format!("{from} asks: {title}");
             for (i, o) in options.iter().enumerate() {
                 s.push_str(&format!("\n  {}. {o}", i + 1));
@@ -447,6 +496,12 @@ fn question_text(from: &str, request: &UiRequest) -> String {
         }
     };
     sanitize(&text)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn turn_summary(elapsed: Duration, outcome: Outcome) -> String {
@@ -511,8 +566,8 @@ mod tests {
         app.start_turn("x".into());
         app.flash = Some("stopping…".into());
         app.apply(Event::TurnEnd {
-            elapsed: Duration::ZERO,
             outcome: Outcome::Cancelled,
+            elapsed_ms: 0,
         });
         assert!(app.flash.is_none());
     }
@@ -547,12 +602,12 @@ mod tests {
     fn text_deltas_join_and_tools_update_in_place() {
         let mut app = App::new();
         app.start_turn("go".into());
-        app.apply(Event::Text("Hel".into()));
-        app.apply(Event::Text("lo".into()));
+        app.apply(Event::Text { text: "Hel".into() });
+        app.apply(Event::Text { text: "lo".into() });
         app.apply(Event::ToolStart {
             id: "c1".into(),
             name: "bash".into(),
-            args: r#"{"command":"cargo test\n--quiet"}"#.into(),
+            args: serde_json::json!({"command": "cargo test\n--quiet"}),
         });
         app.apply(Event::ToolEnd {
             id: "c1".into(),
@@ -560,8 +615,8 @@ mod tests {
             summary: "ok".into(),
         });
         app.apply(Event::TurnEnd {
-            elapsed: Duration::from_millis(1500),
             outcome: Outcome::Cancelled,
+            elapsed_ms: 1500,
         });
 
         assert!(matches!(&app.entries[1], Entry::Assistant(t) if t == "Hello"));
@@ -588,10 +643,10 @@ mod tests {
     #[test]
     fn resumed_history_shows_prompts_and_tool_results() {
         let mut app = App::new();
-        let call = crate::provider::ToolCall {
+        let call = runes_protocol::ToolCall {
             id: "c1".into(),
             kind: "function".into(),
-            function: crate::provider::Function {
+            function: runes_protocol::Function {
                 name: "read".into(),
                 arguments: r#"{"path":"a.rs"}"#.into(),
             },
