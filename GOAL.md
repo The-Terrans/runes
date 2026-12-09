@@ -170,7 +170,12 @@ For extensions (v1.2):
 - [ ] **v1.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
       plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
 - [ ] **v1.4** — compaction when the transcript passes a token budget
-- [ ] **v1.5** — second provider (native Anthropic `/v1/messages`)
+- [ ] **v1.5** — multiple clients: several UIs on one session (first answer to a `ui/*` request
+      wins; the engine stays up while any UI is connected)
+- [ ] **v1.6** — background mode: the engine keeps running after the last UI closes, and a UI can
+      reattach (needs a way to list running sessions and an idle shutdown)
+- [ ] **v1.7** — second provider (native Anthropic `/v1/messages`); built in or as a provider
+      extension is undecided
 
 ## Drift signals
 

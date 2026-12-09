@@ -25,7 +25,7 @@ user sees, it belongs in the UI. See "Three parts" in [GOAL.md](GOAL.md).
 
 ## Non-goals
 
-- More than one UI at a time. Only one program can own the terminal.
+- More than one UI at a time, until v1.5 (multiple clients).
 - UI-specific features in the engine: no layouts, colors, keybindings, or widgets in the protocol.
 - A built-in UI. The engine binary contains no drawing code.
 - A scripting-language terminal UI as the usual setup. That would bring back Node or Python, which
@@ -248,5 +248,5 @@ An extension can let the model ask questions too: it adds a tool, such as `ask_u
 1. **Find `runes-tui` automatically?** When no UI is configured, runes could start `runes-tui` if
    it's installed next to it. That saves one config line, but quietly makes it a default UI again.
    This design says no: runes prints the config line instead.
-2. **Reconnecting.** This design exits when the UI disconnects. Keeping the engine alive so a UI can
+2. **Reconnecting** (planned for v1.6, background mode). This design exits when the UI disconnects. Keeping the engine alive so a UI can
    reattach (like `tmux attach`) needs a way to find running sessions.
