@@ -81,6 +81,7 @@ fn rpc_mode_speaks_the_protocol_on_stdio() {
 
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "quit"})).unwrap();
+    // The reply must make it out even though runes exits right after.
     assert_eq!(line(), json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
     let out = finish(child, Duration::from_secs(5));
     assert!(out.status.success());

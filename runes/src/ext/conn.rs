@@ -292,7 +292,12 @@ impl Ext {
                         ext.queue.lock().unwrap().written();
                     }
                     None if ext.running() => ext.wake.notified().await,
-                    None => break, // closing and drained
+                    None => {
+                        // Closing: `shutdown` may have been queued just after our pop.
+                        if ext.queue.lock().unwrap().is_empty() {
+                            break;
+                        }
+                    }
                 }
             }
             // Dropping stdin sends EOF.

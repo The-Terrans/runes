@@ -69,6 +69,10 @@ impl Queue {
         self.in_flight = 0;
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     /// Roughly how much is not yet written: payload bytes, before JSON escaping.
     pub fn bytes(&self) -> usize {
         self.bytes + self.in_flight

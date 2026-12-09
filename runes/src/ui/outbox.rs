@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::time::Duration;
 
 use runes_protocol::rpc;
 use runes_protocol::ui::{method, Broadcast, Event};
@@ -59,7 +61,11 @@ impl Outbox {
                             break;
                         }
                         if o.state.load(Ordering::SeqCst) != OPEN {
-                            break;
+                            // Closing: something may have been queued during the flush.
+                            if o.queue.lock().unwrap().is_empty() {
+                                break;
+                            }
+                            continue;
                         }
                         o.wake.notified().await;
                     }
@@ -126,4 +132,60 @@ fn text_line(ts: u64, text: &str) -> String {
             event: Event::Text { text: text.into() },
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
+    use runes_protocol::ui::Event;
+
+    use super::*;
+
+    /// Collects writes; `flush` blocks until the test opens the gate.
+    #[derive(Clone, Default)]
+    struct GatedFlush(Arc<Mutex<(Vec<u8>, bool, Option<Waker>, bool)>>);
+
+    impl AsyncWrite for GatedFlush {
+        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+            self.0.lock().unwrap().0.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            let mut s = self.0.lock().unwrap();
+            s.3 = true; // a flush has started
+            if s.1 {
+                Poll::Ready(Ok(()))
+            } else {
+                s.2 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_during_a_flush_still_writes_what_was_queued() {
+        let w = GatedFlush::default();
+        let (out, task) = Outbox::spawn(w.clone());
+        out.event(1, Event::Notice { text: "first".into() });
+        while !w.0.lock().unwrap().3 {
+            tokio::task::yield_now().await; // wait until the writer is stuck in flush
+        }
+        out.line("last".into());
+        out.close();
+        {
+            let mut s = w.0.lock().unwrap();
+            s.1 = true;
+            if let Some(waker) = s.2.take() {
+                waker.wake();
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        let written = String::from_utf8(w.0.lock().unwrap().0.clone()).unwrap();
+        assert!(written.ends_with("last\n"), "{written}");
+    }
 }
