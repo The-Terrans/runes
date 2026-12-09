@@ -174,8 +174,9 @@ For extensions (v1.2):
       wins; the engine stays up while any UI is connected)
 - [ ] **v1.6** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
-- [ ] **v1.7** — second provider (native Anthropic `/v1/messages`); built in or as a provider
-      extension is undecided
+- [ ] **v1.7** — providers and auth: Anthropic and Gemini built in, one API key per provider
+      (env var or `~/.runes/auth.json`), models picked as `provider/model`
+      (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md))
 
 ## Drift signals
 

@@ -125,4 +125,6 @@ host, each from its own queue.
 1. **Pure engine** — no built-in UI; the TUI moves out into a separate `runes-tui` program,
    see [UI_DESIGN.md](UI_DESIGN.md)
 2. **Compaction** — summarize when the transcript passes a token budget
-3. **Anthropic provider** — native `/v1/messages` streaming
+3. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching
+4. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
+   see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md)
