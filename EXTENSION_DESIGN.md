@@ -41,6 +41,10 @@ Everything lives in `~/.runes/`:
 ├── extensions/         suggested home for extension scripts (not required)
 ├── logs/<name>.log     each extension's stderr
 └── sessions/           session logs (already implemented)
+    ├── <project-slug>/   one folder per project: its path with `/` → `-` (`/` is `root`)
+    │   └── <id>.jsonl    one log per run; id = UTC time + random suffix,
+    │                     e.g. 2026-12-10T14-32-05Z-a7f3c1
+    └── <epoch>.jsonl     older flat logs, still opened by `--resume`
 ```
 
 `~/.runes/config.json`:

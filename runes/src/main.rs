@@ -96,12 +96,12 @@ async fn main() -> Result<()> {
     };
 
     let resume = match (resume, cont) {
-        (Some(id), _) => Some(id),
-        (None, true) => session::Session::latest_id(&cwd).await?,
+        (Some(part), _) => Some(session::Session::find(&part).await?),
+        (None, true) => session::Session::latest(&cwd).await?,
         (None, false) => None,
     };
     let (session, msgs) = match resume {
-        Some(id) => session::Session::resume(&id).await?,
+        Some(path) => session::Session::resume(&path).await?,
         None => (
             session::Session::create(&cfg.model, &cwd).await?,
             Vec::new(),

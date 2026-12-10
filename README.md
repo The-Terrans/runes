@@ -36,7 +36,7 @@ runes
 | Flag | Meaning |
 |---|---|
 | `-m, --model <name>` | model id |
-| `-r, --resume <id>` | resume a session |
+| `-r, --resume <id>` | resume a session by its id or any unique part of it (e.g. `a7f3c1`) |
 | `-c, --continue` | resume the newest session started in this directory |
 | `-C, --cwd <path>` | working directory for tools |
 | `--ui <command>` | start this UI instead of the configured one |
@@ -101,7 +101,9 @@ disabled with one warning line, and the turn carries on. Protocol: [EXTENSION_DE
   - `write` — creates parent dirs
   - `edit` — exact match, **fails on 0 or >1 matches** (forces the model to read first)
   - `bash` — `sh -c`, captures stdout+stderr+exit code, timeout; stopping kills every process it started
-- JSONL session log in `~/.runes/sessions/<epoch>.jsonl`, replayable with `--resume`
+- JSONL session log per run in `~/.runes/sessions/<project>/<UTC time>-<suffix>.jsonl`
+  (e.g. `home-user-app/2026-12-10T14-32-05Z-a7f3c1.jsonl`), replayable with `--resume`;
+  older `~/.runes/sessions/<epoch>.jsonl` logs still open with `--resume <epoch>`
 - Resuming shows the earlier conversation, and repairs tool calls left unfinished by a crash
 - Extension host: 7 hooks, live broadcasts, extension tools and `/commands`, questions to the user,
   per-extension queues so a slow extension never stalls a turn, timeouts, and crash isolation
@@ -109,7 +111,7 @@ disabled with one warning line, and the turn carries on. Protocol: [EXTENSION_DE
 ## Test
 
 ```sh
-cargo test                                   # 106 tests: engine, UI server, CLI, protocol, TUI (needs python3)
+cargo test                                   # 114 tests: engine, UI server, CLI, protocol, TUI (needs python3)
 cargo build
 python3 scripts/mock_provider.py &           # fake OpenAI server on :8799
 RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes --ui ./target/debug/runes-tui
@@ -131,7 +133,7 @@ runes/                 the engine binary
   src/ui/              UI protocol server: socket / --rpc, hello, snapshot, queue and writer
   src/provider.rs      SSE client, delta accumulation
   src/tools.rs         read / write / edit / bash
-  src/session.rs       JSONL append + resume
+  src/session/         JSONL logs: ids, per-project folders, append, --continue / --resume
   src/settings.rs      ~/.runes/config.json
   tests/cli.rs         the binary: finding the UI, --rpc, launching a UI
 runes-tui/             the terminal UI binary: socket client, app state, input editor, drawing

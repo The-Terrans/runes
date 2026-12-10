@@ -388,7 +388,7 @@ for m in messages():
         reply(m, {"text": "picked %s" % r["choice"]})
 "#;
     let r = rig(&url, "ui-select", vec![fake("picker", body)]).await;
-    let session_path = r.dir.join(".runes/sessions");
+    let session_path = r.agent.session.path().to_path_buf();
 
     let (reply, events, r) = drive(r, run_cmd("pick", ""), |req| match req {
         UiRequest::Select { options, .. } => Some(UiReply::Select(Some(options[1].clone()))),
@@ -402,10 +402,7 @@ for m in messages():
         text: "picking".into(),
     }));
 
-    let log = std::fs::read_dir(&session_path)
-        .unwrap()
-        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
-        .collect::<String>();
+    let log = std::fs::read_to_string(&session_path).unwrap();
     let entry: Value = log
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())

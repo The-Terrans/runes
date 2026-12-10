@@ -18,7 +18,7 @@ runes draws nothing. It starts the UI set in ~/.runes/config.json
 
 options:
   -m, --model <name>    model id (env RUNES_MODEL)
-  -r, --resume <id>     resume a session by id
+  -r, --resume <id>     resume a session by id, or any unique part of it
   -c, --continue        resume the newest session started in this directory
   -C, --cwd <path>      working directory for tools (default: cwd)
       --ui <command>    start this UI instead of the configured one
