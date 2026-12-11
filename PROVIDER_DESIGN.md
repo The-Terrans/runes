@@ -1,9 +1,9 @@
 # Provider design
 
-**Status: design only. Planned for v1.7. Today runes has one OpenAI-compatible provider, set with
+**Status: design only. Planned for 0.7. Today runes has one OpenAI-compatible provider, set with
 `RUNES_BASE_URL`, `RUNES_API_KEY`, and `RUNES_MODEL`.**
 
-A provider is the API runes sends the conversation to. v1.7 adds Anthropic and Gemini next to the
+A provider is the API runes sends the conversation to. 0.7 adds Anthropic and Gemini next to the
 existing OpenAI-compatible provider, one API key per provider, and a single way to pick a model:
 `provider/model`.
 

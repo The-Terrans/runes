@@ -89,7 +89,7 @@ A UI is not an extension: they connect differently and do different jobs. See
 
 What runes reports while it works, and what it accepts. All of it is built.
 
-### For UIs (v1.3, [UI_DESIGN.md](UI_DESIGN.md), types in `runes-protocol`)
+### For UIs (0.3, [UI_DESIGN.md](UI_DESIGN.md), types in `runes-protocol`)
 
 | Event | Waits for an answer? | Data | When |
 |---|---|---|---|
@@ -107,7 +107,7 @@ Every event also carries a `ts` timestamp. Commands: `prompt`, `command` (runs a
 `/command`), `cancel`, `clear`, `quit`. Inside runes the engine still uses Rust enums
 (`runes/src/agent/protocol.rs`); `runes/src/ui/` translates them to the wire.
 
-### UI requests (v1.2–v1.3, not events)
+### UI requests (0.2–0.3, not events)
 
 An extension asks runes, and runes forwards the request to the UI. Every UI implements all three,
 which is what lets one UI replace another.
@@ -118,7 +118,7 @@ which is what lets one UI replace another.
 | `ui/select` | yes, up to 60 s | a list to pick from | the choice, or `null` |
 | `ui/notify` | no | a short message | none |
 
-### For extensions (v1.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
+### For extensions (0.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 
 | Event | Waits for an answer? | Extension can |
 |---|---|---|
@@ -132,8 +132,8 @@ which is what lets one UI replace another.
 
 ### Gap between built and designed
 
-- `snapshot.running` is always `null` in v1.3: the one UI connects before any turn can start. The
-  tracking behind it is built and tested, ready for v1.5 and v1.6.
+- `snapshot.running` is always `null` in 0.3: the one UI connects before any turn can start. The
+  tracking behind it is built and tested, ready for 0.5 and 0.6.
 - The socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: the UI starts before the session
   exists, and the file is removed as soon as the UI connects.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
@@ -142,19 +142,19 @@ which is what lets one UI replace another.
 
 ## Milestones
 
-- [x] **v1** — SSE streaming, 4 tools (`read`/`write`/`edit`/`bash`), agent loop, JSONL sessions,
+- [x] **0.0** — SSE streaming, 4 tools (`read`/`write`/`edit`/`bash`), agent loop, JSONL sessions,
       resume, plain REPL
-- [x] **v1.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
-- [x] **v1.2** — extension host: stdio JSON-RPC, 7 hooks, timeouts and cancel, crash isolation
+- [x] **0.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
+- [x] **0.2** — extension host: stdio JSON-RPC, 7 hooks, timeouts and cancel, crash isolation
       (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
-- [x] **v1.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
+- [x] **0.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
       plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
-- [ ] **v1.4** — compaction when the transcript passes a token budget
-- [ ] **v1.5** — multiple clients: several UIs on one session (first answer to a `ui/*` request
+- [ ] **0.4** — compaction when the transcript passes a token budget
+- [ ] **0.5** — multiple clients: several UIs on one session (first answer to a `ui/*` request
       wins; the engine stays up while any UI is connected)
-- [ ] **v1.6** — background mode: the engine keeps running after the last UI closes, and a UI can
+- [ ] **0.6** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
-- [ ] **v1.7** — providers and auth: Anthropic and Gemini built in, one API key per provider
+- [ ] **0.7** — providers and auth: Anthropic and Gemini built in, one API key per provider
       (env var or `~/.runes/auth.json`), models picked as `provider/model`
       (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md))
 

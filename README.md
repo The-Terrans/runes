@@ -3,18 +3,25 @@
 A small coding agent in Rust. Two small binaries, no runtime, no `node_modules`:
 `runes`, the engine, which draws nothing, and `runes-tui`, the terminal UI it starts.
 
-**Status: v1.3.** Engine and UI are separate programs talking JSON-RPC over a socket (or stdio with
+**Status: 0.3.** Engine and UI are separate programs talking JSON-RPC over a socket (or stdio with
 `--rpc`). Extensions over stdio JSON-RPC, full-screen terminal UI with `Esc` to stop a turn,
 streaming agent loop, 4 tools, session resume.
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
 
-## Build and run
+## Install and run
+
+Download the latest release (static Linux x86_64 binaries, `runes` ~3.0 MB and `runes-tui` ~1.0 MB)
+into `~/.local/bin`. The repo is private, so this uses the GitHub CLI (`gh auth login` once):
 
 ```sh
-cargo build --release      # target/release/runes (~3.0 MB) and runes-tui (~1.0 MB)
-cargo install --path runes && cargo install --path runes-tui    # or put both on PATH
+mkdir -p ~/.local/bin
+gh release download --repo The-Terrans/runes --pattern 'runes-x86_64-unknown-linux-musl.tar.gz' -O - \
+  | tar -xz -C ~/.local/bin --strip-components=1 \
+      runes-x86_64-unknown-linux-musl/runes runes-x86_64-unknown-linux-musl/runes-tui
 ```
+
+Releases are built by `.github/workflows/release.yml` when a tag such as `0.3.0` is pushed.
 
 runes needs to know its UI. Once, in `~/.runes/config.json`:
 

@@ -1,8 +1,8 @@
 # Extension design
 
-**Status: implemented in v1.2** (`src/ext/`), except MCP servers. The few places where the
+**Status: implemented in 0.2** (`src/ext/`), except MCP servers. The few places where the
 build had to pick something the design left open are listed under
-"Implementation notes (v1.2)" at the end. Working examples: `examples/extensions/`.
+"Implementation notes (0.2)" at the end. Working examples: `examples/extensions/`.
 
 An extension is a separate program. runes starts it, and the two exchange JSON messages over the
 extension's stdin and stdout. Extensions can watch what the agent does, block or change tool calls,
@@ -18,7 +18,7 @@ two share the same broadcast and delivery rules. See "Three parts" in [GOAL.md](
 - A crashed or stuck extension never takes down or stalls a session.
 - The hook surface stays small. Every event is a permanent promise, so each one has to earn its place.
 - One client in runes handles both extensions and MCP servers, because both use the same transport.
-  (v1.2 builds the extension side only; `mcp_servers` is read past and ignored.)
+  (0.2 builds the extension side only; `mcp_servers` is read past and ignored.)
 
 ## Non-goals
 
@@ -72,7 +72,7 @@ Everything lives in `~/.runes/`:
 
 Extensions load in the order they are listed. That order is also the order their hooks run in.
 
-`mcp_servers` is not read in v1.2: the key is ignored, so a config can already list servers.
+`mcp_servers` is not read in 0.2: the key is ignored, so a config can already list servers.
 Names must be letters, digits, `-`, `_` or `.`, because each one becomes a log file name; `runes`
 is reserved. An entry
 with a bad or repeated name, or an empty `command`, is skipped with one error line. A config file
@@ -115,7 +115,7 @@ runes → extension:
 ```json
 {"jsonrpc":"2.0","id":0,"method":"initialize","params":{
   "protocol": 1,
-  "runes_version": "0.1.0",
+  "runes_version": "0.3.0",
   "session_id": "1794554005",
   "cwd": "/home/user/project",
   "model": "gpt-4o-mini"
@@ -391,7 +391,7 @@ for line in sys.stdin:
 3. **Per-project config.** Out of scope for now. If added, `./.runes/config.json` would append
    extensions to the global list.
 
-## Implementation notes (v1.2)
+## Implementation notes (0.2)
 
 Where the build had to choose something this design didn't say. None of these change a rule
 above.
@@ -406,7 +406,7 @@ above.
   reported as a notice; a block as a failed `tool_end`.
 - **A command that crashes its extension** fails with "/name: extension X stopped before
   answering". Later calls say "/name is unavailable: extension X is disabled".
-- **Reaching the UI.** Since v1.3 the UI requests travel as JSON-RPC over the UI connection (see
+- **Reaching the UI.** Since 0.3 the UI requests travel as JSON-RPC over the UI connection (see
   [UI_DESIGN.md](UI_DESIGN.md)); a `/command` is the UI's `command` request, and the reply goes back
   before any `turn_start` it causes.
 - **Extension processes** inherit runes' environment plus `env`. If runes dies without shutting

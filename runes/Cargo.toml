@@ -1,6 +1,6 @@
 [package]
 name = "runes"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "A small, fast coding agent harness"
 
