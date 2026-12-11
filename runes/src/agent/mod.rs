@@ -91,7 +91,13 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
 }
 
 impl Agent {
-    pub fn new(cfg: Config, mut msgs: Vec<Msg>, cwd: PathBuf, session: Session, host: Arc<Host>) -> Self {
+    pub fn new(
+        cfg: Config,
+        mut msgs: Vec<Msg>,
+        cwd: PathBuf,
+        session: Session,
+        host: Arc<Host>,
+    ) -> Self {
         // The system prompt is never logged: build it fresh for this run's cwd, and put it
         // first, also on resume. Drop any stale one the history carried.
         msgs.retain(|m| m.role != Role::System);

@@ -6,9 +6,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
+use super::app::Question;
 use super::app::{App, Entry, ToolState};
 use super::wrap::{clip, width, wrap, wrap_cursor};
-use super::app::Question;
 
 const MAX_INPUT_ROWS: usize = 8;
 const PROMPT: &str = "❯ ";
@@ -64,7 +64,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let left = match &app.hello {
-        Some(h) => format!(" runes · {} · {} · {}", h.model, short_path(&h.cwd), h.session_id),
+        Some(h) => format!(
+            " runes · {} · {} · {}",
+            h.model,
+            short_path(&h.cwd),
+            h.session_id
+        ),
         None => " runes · starting…".to_string(),
     };
     let (right, style) = match app.busy {
@@ -88,7 +93,9 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
 /// A path with the home directory shortened to `~`.
 fn short_path(path: &str) -> String {
     match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => {
+            format!("~{}", &path[home.len()..])
+        }
         _ => path.to_string(),
     }
 }
@@ -156,7 +163,10 @@ pub fn transcript_lines(entries: &[Entry], cols: usize) -> Vec<Line<'static>> {
                 for (j, l) in wrap(text.trim_end(), cols - 2).into_iter().enumerate() {
                     let lead = if j == 0 { PROMPT } else { "  " };
                     out.push(Line::from(vec![
-                        Span::styled(lead, Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            lead,
+                            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled(l, bold),
                     ]));
                 }

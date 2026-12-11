@@ -108,7 +108,10 @@ fn validate(entries: Vec<ExtConfig>, home: &str) -> (Vec<ExtConfig>, Vec<String>
             continue;
         }
         if !seen.insert(e.name.clone()) {
-            warnings.push(format!("extension name {:?} is used twice; only the first runs", e.name));
+            warnings.push(format!(
+                "extension name {:?} is used twice; only the first runs",
+                e.name
+            ));
             continue;
         }
         if e.command.is_empty() {
@@ -158,7 +161,10 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         let names: Vec<_> = exts.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["notify-done", "guard"]);
-        assert_eq!(exts[0].command[1], "/home/me/.runes/extensions/notify_done.py");
+        assert_eq!(
+            exts[0].command[1],
+            "/home/me/.runes/extensions/notify_done.py"
+        );
         assert_eq!(exts[1].timeouts.events, Some(1000));
         assert_eq!(exts[1].timeouts.tools, None);
         assert_eq!(exts[1].env["A"], "1");
@@ -187,7 +193,10 @@ mod tests {
         let f = d.join("config.json");
         std::fs::write(&f, r#"{"ui": ["~/bin/my-ui", "--flag"], "extensions": []}"#).unwrap();
         let ui = load_ui(&f).unwrap().unwrap();
-        assert!(ui[0].ends_with("/bin/my-ui") && !ui[0].starts_with('~'), "{ui:?}");
+        assert!(
+            ui[0].ends_with("/bin/my-ui") && !ui[0].starts_with('~'),
+            "{ui:?}"
+        );
         assert_eq!(ui[1], "--flag");
         std::fs::write(&f, r#"{"extensions": []}"#).unwrap();
         assert_eq!(load_ui(&f).unwrap(), None);

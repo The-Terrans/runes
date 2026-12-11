@@ -26,7 +26,10 @@ pub enum Event {
     Notice(String),
     Error(String),
     /// Sent exactly once per turn, after every other event for that turn.
-    TurnEnd { elapsed: Duration, outcome: Outcome },
+    TurnEnd {
+        elapsed: Duration,
+        outcome: Outcome,
+    },
     /// `ui/confirm` or `ui/select` from an extension. Answer with `Command::Answer`
     /// and the same `id`; runes answers for the UI after 60 s.
     UiRequest {

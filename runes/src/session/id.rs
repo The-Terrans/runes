@@ -49,7 +49,9 @@ pub fn is_id(stem: &str) -> bool {
     let digit = |i: usize| b[i].is_ascii_digit();
     let hex = |i: usize| b[i].is_ascii_digit() || (b'a'..=b'f').contains(&b[i]);
     b.len() == TIME_LEN + 7
-        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18].iter().all(|&i| digit(i))
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .iter()
+            .all(|&i| digit(i))
         && [4, 7, 13, 16, 20].iter().all(|&i| b[i] == b'-')
         && b[10] == b'T'
         && b[19] == b'Z'

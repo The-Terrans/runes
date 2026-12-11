@@ -26,7 +26,10 @@ impl Editor {
     }
 
     pub fn insert(&mut self, s: &str) {
-        let s = s.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+        let s = s
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ");
         self.text.insert_str(self.cursor, &s);
         self.cursor += s.len();
     }
@@ -70,10 +73,7 @@ impl Editor {
     pub fn delete_word(&mut self) {
         let before = &self.text[..self.cursor];
         let trimmed = before.trim_end_matches([' ', '\n']);
-        let start = trimmed
-            .rfind([' ', '\n'])
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        let start = trimmed.rfind([' ', '\n']).map(|i| i + 1).unwrap_or(0);
         self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
     }
@@ -153,7 +153,10 @@ impl Editor {
     }
 
     fn prev_boundary(&self) -> Option<usize> {
-        self.text[..self.cursor].char_indices().last().map(|(i, _)| i)
+        self.text[..self.cursor]
+            .char_indices()
+            .last()
+            .map(|(i, _)| i)
     }
 
     fn next_boundary(&self) -> Option<usize> {

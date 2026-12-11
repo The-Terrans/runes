@@ -55,9 +55,7 @@ pub async fn latest_in(d: &Path, cwd: &Path) -> Result<Option<PathBuf>> {
         }
     }
     // Newest second first; within one second, the most recently written file.
-    found.sort_by(|a, b| {
-        (&b.0[..id::TIME_LEN], b.1, &b.0).cmp(&(&a.0[..id::TIME_LEN], a.1, &a.0))
-    });
+    found.sort_by(|a, b| (&b.0[..id::TIME_LEN], b.1, &b.0).cmp(&(&a.0[..id::TIME_LEN], a.1, &a.0)));
     let want = cwd.to_string_lossy();
     for (_, _, path) in found {
         if session_cwd(&path).await.as_deref() == Some(&*want) {
@@ -82,9 +80,15 @@ pub async fn by_id_in(d: &Path, part: &str) -> Result<PathBuf> {
         }
     }
 
-    let exact: Vec<_> = all.iter().filter(|(stem, _)| stem == part).cloned().collect();
+    let exact: Vec<_> = all
+        .iter()
+        .filter(|(stem, _)| stem == part)
+        .cloned()
+        .collect();
     let mut matches = if exact.is_empty() {
-        all.into_iter().filter(|(stem, _)| stem.contains(part)).collect()
+        all.into_iter()
+            .filter(|(stem, _)| stem.contains(part))
+            .collect()
     } else {
         exact
     };

@@ -11,13 +11,28 @@ use crate::agent::{Event, UiReply, UiRequest};
 
 /// Handle one message from extension `from`. `id` is `None` for a notification,
 /// which gets no reply.
-pub async fn handle(host: Arc<Host>, from: usize, id: Option<Value>, method: String, params: Value) {
+pub async fn handle(
+    host: Arc<Host>,
+    from: usize,
+    id: Option<Value>,
+    method: String,
+    params: Value,
+) {
     let ext = &host.exts[from];
-    let str_param = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let str_param = |k: &str| {
+        params
+            .get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
 
     let result: Result<Value, String> = match method.as_str() {
         "ui/notify" => {
-            let level = params.get("level").and_then(Value::as_str).unwrap_or("info");
+            let level = params
+                .get("level")
+                .and_then(Value::as_str)
+                .unwrap_or("info");
             host.emit(Event::Notify {
                 from: ext.name.clone(),
                 level: level.to_string(),
@@ -36,7 +51,12 @@ pub async fn handle(host: Arc<Host>, from: usize, id: Option<Value>, method: Str
             let options: Vec<String> = params
                 .get("options")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
                 .unwrap_or_default();
             let request = UiRequest::Select {
                 title: str_param("title"),
@@ -88,6 +108,8 @@ async fn append(host: &Host, from: &str, params: &Value) -> Result<Value, String
     file.write_all(format!("{entry}\n").as_bytes())
         .await
         .map_err(|e| format!("session log: {e}"))?;
-    file.flush().await.map_err(|e| format!("session log: {e}"))?;
+    file.flush()
+        .await
+        .map_err(|e| format!("session log: {e}"))?;
     Ok(json!({}))
 }

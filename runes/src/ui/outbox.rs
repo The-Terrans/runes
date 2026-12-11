@@ -143,12 +143,19 @@ mod tests {
 
     use super::*;
 
+    /// Written bytes, gate open, waiting flush, flush started.
+    type GateState = (Vec<u8>, bool, Option<Waker>, bool);
+
     /// Collects writes; `flush` blocks until the test opens the gate.
     #[derive(Clone, Default)]
-    struct GatedFlush(Arc<Mutex<(Vec<u8>, bool, Option<Waker>, bool)>>);
+    struct GatedFlush(Arc<Mutex<GateState>>);
 
     impl AsyncWrite for GatedFlush {
-        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
             self.0.lock().unwrap().0.extend_from_slice(buf);
             Poll::Ready(Ok(buf.len()))
         }
@@ -171,7 +178,12 @@ mod tests {
     async fn closing_during_a_flush_still_writes_what_was_queued() {
         let w = GatedFlush::default();
         let (out, task) = Outbox::spawn(w.clone());
-        out.event(1, Event::Notice { text: "first".into() });
+        out.event(
+            1,
+            Event::Notice {
+                text: "first".into(),
+            },
+        );
         while !w.0.lock().unwrap().3 {
             tokio::task::yield_now().await; // wait until the writer is stuck in flush
         }
@@ -184,7 +196,10 @@ mod tests {
                 waker.wake();
             }
         }
-        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
         let written = String::from_utf8(w.0.lock().unwrap().0.clone()).unwrap();
         assert!(written.ends_with("last\n"), "{written}");
     }

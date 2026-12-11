@@ -5,7 +5,9 @@ use std::time::Instant;
 
 use runes_protocol::{Msg, Role};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
+};
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -29,7 +31,13 @@ struct TestUi {
 
 /// Start an engine (with `history` as a resumed conversation, and optional fake
 /// extensions as `(name, python body)`) and a UI connection to it.
-async fn connect(url: &str, test: &str, history: Vec<Msg>, exts: &[(&str, &str)], pipe: usize) -> TestUi {
+async fn connect(
+    url: &str,
+    test: &str,
+    history: Vec<Msg>,
+    exts: &[(&str, &str)],
+    pipe: usize,
+) -> TestUi {
     let dir = tmp(&format!("ui-{test}"));
     let runes = dir.join(".runes");
     std::fs::create_dir_all(&runes).unwrap();
@@ -42,9 +50,15 @@ async fn connect(url: &str, test: &str, history: Vec<Msg>, exts: &[(&str, &str)]
                    "env": {"EXT_LOG": dir.join(format!("{name}.received.jsonl"))}})
         })
         .collect();
-    std::fs::write(runes.join("config.json"), json!({ "extensions": entries }).to_string()).unwrap();
+    std::fs::write(
+        runes.join("config.json"),
+        json!({ "extensions": entries }).to_string(),
+    )
+    .unwrap();
 
-    let session = Session::create_in(&runes.join("sessions"), "mock", &dir).await.unwrap();
+    let session = Session::create_in(&runes.join("sessions"), "mock", &dir)
+        .await
+        .unwrap();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::channel(8);
     let ctx = Ctx {
@@ -115,7 +129,10 @@ impl TestUi {
     }
 
     async fn write(&mut self, line: &str) {
-        self.to.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+        self.to
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
     }
 
     /// Send a request; returns its id.
@@ -129,7 +146,9 @@ impl TestUi {
     /// Send a request and wait for its reply, collecting events on the way.
     async fn ask(&mut self, m: &str, params: Value) -> (Value, Vec<Value>) {
         let id = self.call(m, params).await;
-        let mut seen = self.until(|v| v["id"] == id && v.get("method").is_none()).await;
+        let mut seen = self
+            .until(|v| v["id"] == id && v.get("method").is_none())
+            .await;
         let reply = seen.pop().unwrap();
         (reply, seen)
     }
@@ -178,7 +197,12 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
     assert_eq!(h["model"], "mock");
     assert!(h["session_path"].as_str().unwrap().ends_with(".jsonl"));
     assert_eq!(h["commands"], json!([]));
-    let tools: Vec<_> = h["tools"].as_array().unwrap().iter().map(|t| (t["name"].clone(), t["from"].clone())).collect();
+    let tools: Vec<_> = h["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].clone(), t["from"].clone()))
+        .collect();
     assert_eq!(tools[0], (json!("read"), json!("runes")));
     assert_eq!(tools.len(), 4);
 
@@ -205,7 +229,11 @@ async fn a_prompt_streams_events_with_ts_then_turn_end() {
     let kinds: Vec<_> = events.iter().map(|e| kind(e).to_string()).collect();
     assert_eq!(kinds.first().unwrap(), "turn_start");
     assert_eq!(kinds.last().unwrap(), "turn_end");
-    let text: String = events.iter().filter(|e| kind(e) == "text").map(|e| e["params"]["text"].as_str().unwrap()).collect();
+    let text: String = events
+        .iter()
+        .filter(|e| kind(e) == "text")
+        .map(|e| e["params"]["text"].as_str().unwrap())
+        .collect();
     assert_eq!(text, "Hello");
     assert!(events.iter().all(|e| e["params"]["ts"].is_u64()));
     assert_eq!(events.last().unwrap()["params"]["outcome"], "done");
@@ -221,7 +249,10 @@ async fn busy_engine_rejects_prompt_and_clear_and_cancel_stops_the_turn() {
     ui.ask("prompt", json!({"text": "first"})).await;
     ui.until(|v| kind(v) == "text").await;
     let (reply, _) = ui.ask("prompt", json!({"text": "second"})).await;
-    assert_eq!(reply["error"]["message"], "a turn or command is already running");
+    assert_eq!(
+        reply["error"]["message"],
+        "a turn or command is already running"
+    );
     let (reply, _) = ui.ask("clear", json!({})).await;
     assert_eq!(reply["error"]["code"], code::FAILED);
 
@@ -271,11 +302,25 @@ async fn quit_replies_then_ends_and_disconnect_cancels_the_turn() {
     ui.ask("prompt", json!({"text": "go"})).await;
     ui.until(|v| kind(v) == "text").await;
     let started = Instant::now();
-    let TestUi { to, from, server, engine, host, dir, .. } = ui;
+    let TestUi {
+        to,
+        from,
+        server,
+        engine,
+        host,
+        dir,
+        ..
+    } = ui;
     drop((to, from)); // the UI is gone
-    tokio::time::timeout(Duration::from_secs(2), server.unwrap()).await.expect("server ended").unwrap();
+    tokio::time::timeout(Duration::from_secs(2), server.unwrap())
+        .await
+        .expect("server ended")
+        .unwrap();
     // The cancelled turn ends quickly, which lets the engine stop.
-    tokio::time::timeout(Duration::from_secs(2), engine).await.expect("engine stopped").unwrap();
+    tokio::time::timeout(Duration::from_secs(2), engine)
+        .await
+        .expect("engine stopped")
+        .unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(seen.lock().unwrap().len(), 1);
     host.shutdown().await;
@@ -294,9 +339,19 @@ async fn a_ui_that_stops_reading_is_cut_off_at_10_mb() {
     ui.server_ends(Duration::from_secs(5)).await;
     // Cutting the UI off cancels the turn, so the engine stops soon after.
     let started = Instant::now();
-    let TestUi { to, from, engine, host, dir, .. } = ui;
+    let TestUi {
+        to,
+        from,
+        engine,
+        host,
+        dir,
+        ..
+    } = ui;
     drop((to, from));
-    tokio::time::timeout(Duration::from_secs(2), engine).await.expect("engine stopped").unwrap();
+    tokio::time::timeout(Duration::from_secs(2), engine)
+        .await
+        .expect("engine stopped")
+        .unwrap();
     assert!(started.elapsed() < Duration::from_millis(500));
     let log = std::fs::read_to_string(dir.join(".runes/logs/runes.log")).unwrap();
     assert!(log.contains("more than 10 MB"), "{log}");
@@ -323,16 +378,29 @@ async fn commands_are_listed_in_hello_and_reply_then_start_a_turn() {
     let (url, seen) = fake_provider(vec![vec![text("deployed")]]).await;
     let mut ui = connect(&url, "command", vec![], &[("ops", OPS)], 64 * 1024).await;
     let hello = ui.recv().await;
-    assert_eq!(hello["params"]["commands"], json!([{"name": "deploy", "description": "Deploy", "from": "ops"},
-                                                    {"name": "status", "description": "Status", "from": "ops"}]));
+    assert_eq!(
+        hello["params"]["commands"],
+        json!([{"name": "deploy", "description": "Deploy", "from": "ops"},
+                                                    {"name": "status", "description": "Status", "from": "ops"}])
+    );
     ui.until(|v| kind(v) == "snapshot").await;
 
-    let (reply, before) = ui.ask("command", json!({"name": "deploy", "args": "prod"})).await;
+    let (reply, before) = ui
+        .ask("command", json!({"name": "deploy", "args": "prod"}))
+        .await;
     assert_eq!(reply["result"], json!({"text": "deploying prod"}));
-    assert!(!before.iter().any(|e| kind(e) == "turn_start"), "turn_start must follow the reply");
+    assert!(
+        !before.iter().any(|e| kind(e) == "turn_start"),
+        "turn_start must follow the reply"
+    );
     let events = ui.until(is_turn_end).await;
-    assert!(events.iter().any(|e| kind(e) == "turn_start" && e["params"]["prompt"] == "Deploy prod"));
-    assert_eq!(seen.lock().unwrap()[0]["messages"][1]["content"], "Deploy prod");
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "turn_start" && e["params"]["prompt"] == "Deploy prod"));
+    assert_eq!(
+        seen.lock().unwrap()[0]["messages"][1]["content"],
+        "Deploy prod"
+    );
 
     let (reply, _) = ui.ask("command", json!({"name": "nope"})).await;
     assert_eq!(reply["error"]["message"], "unknown command /nope");
@@ -346,10 +414,19 @@ async fn ui_confirm_goes_to_the_ui_and_its_answer_comes_back() {
     ui.until(|v| kind(v) == "snapshot").await;
 
     let id = ui.call("command", json!({"name": "status"})).await;
-    let ask = ui.until(|v| v["method"] == "ui/confirm").await.pop().unwrap();
+    let ask = ui
+        .until(|v| v["method"] == "ui/confirm")
+        .await
+        .pop()
+        .unwrap();
     assert_eq!(ask["params"], json!({"text": "Really?", "from": "ops"}));
-    ui.write(&rpc::ok(ask["id"].clone(), json!({"ok": true}))).await;
-    let reply = ui.until(|v| v["id"] == id && v.get("method").is_none()).await.pop().unwrap();
+    ui.write(&rpc::ok(ask["id"].clone(), json!({"ok": true})))
+        .await;
+    let reply = ui
+        .until(|v| v["id"] == id && v.get("method").is_none())
+        .await
+        .pop()
+        .unwrap();
     assert_eq!(reply["result"], json!({"text": "ok=True"}));
     ui.finish().await;
 }

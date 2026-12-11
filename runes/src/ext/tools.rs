@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 use super::conn::{Ext, Fail, Wait};
 use super::hooks::Decision;
 use super::Host;
-use runes_protocol::ui::{CommandInfo, ToolInfo};
 use crate::commands;
 use crate::provider::{FnDef, ToolDef};
 use crate::tools;
+use runes_protocol::ui::{CommandInfo, ToolInfo};
 
 /// Tools and commands accepted from extensions, in config order.
 #[derive(Default)]
@@ -108,7 +108,10 @@ impl Host {
             .command_owner(name)
             .ok_or_else(|| anyhow!("unknown command /{name}"))?];
         if !ext.running() {
-            return Err(anyhow!("/{name} is unavailable: extension {} is disabled", ext.name));
+            return Err(anyhow!(
+                "/{name} is unavailable: extension {} is disabled",
+                ext.name
+            ));
         }
         let params = json!({"name": name, "args": args});
         let reply = ext
@@ -130,7 +133,13 @@ impl Host {
     }
 
     /// Run a tool with no hooks: an extension's tool, or a built-in one.
-    pub async fn execute(&self, name: &str, args: &Value, call_id: &str, cwd: &Path) -> Result<String> {
+    pub async fn execute(
+        &self,
+        name: &str,
+        args: &Value,
+        call_id: &str,
+        cwd: &Path,
+    ) -> Result<String> {
         let Some(owner) = self.tool_owner(name) else {
             return tools::run(name, args, cwd).await;
         };
@@ -161,7 +170,10 @@ impl Host {
 pub fn register(exts: &[Arc<Ext>]) -> (Registry, Vec<String>) {
     let mut reg = Registry::default();
     let mut warnings = Vec::new();
-    let builtin_tools: Vec<String> = tools::specs().into_iter().map(|t| t.function.name).collect();
+    let builtin_tools: Vec<String> = tools::specs()
+        .into_iter()
+        .map(|t| t.function.name)
+        .collect();
 
     for (i, ext) in exts.iter().enumerate() {
         let Some(spec) = ext.spec.get().filter(|_| ext.running()) else {
@@ -177,13 +189,21 @@ pub fn register(exts: &[Arc<Ext>]) -> (Registry, Vec<String>) {
             let name = t.get("name").and_then(Value::as_str).unwrap_or("");
             let valid = !name.is_empty()
                 && name.len() <= 64
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
             if !valid {
                 reject(&format!("tool {name:?}"), "invalid name".into());
             } else if builtin_tools.iter().any(|b| b == name) {
-                reject(&format!("tool `{name}`"), "clashes with a built-in tool".into());
+                reject(
+                    &format!("tool `{name}`"),
+                    "clashes with a built-in tool".into(),
+                );
             } else if let Some((j, _)) = reg.tools.iter().find(|(_, d)| d.function.name == name) {
-                reject(&format!("tool `{name}`"), format!("already added by {}", exts[*j].name));
+                reject(
+                    &format!("tool `{name}`"),
+                    format!("already added by {}", exts[*j].name),
+                );
             } else {
                 reg.tools.push((
                     i,
@@ -211,9 +231,15 @@ pub fn register(exts: &[Arc<Ext>]) -> (Registry, Vec<String>) {
             if !commands::valid_name(name) {
                 reject(&format!("command {name:?}"), "invalid name".into());
             } else if commands::BUILTIN.contains(&name) {
-                reject(&format!("command /{name}"), "clashes with a built-in command".into());
+                reject(
+                    &format!("command /{name}"),
+                    "clashes with a built-in command".into(),
+                );
             } else if let Some((j, ..)) = reg.commands.iter().find(|(_, n, _)| n == name) {
-                reject(&format!("command /{name}"), format!("already added by {}", exts[*j].name));
+                reject(
+                    &format!("command /{name}"),
+                    format!("already added by {}", exts[*j].name),
+                );
             } else {
                 let desc = c.get("description").and_then(Value::as_str).unwrap_or("");
                 reg.commands.push((i, name.to_string(), desc.to_string()));
@@ -237,7 +263,9 @@ impl Host {
         let call_id = format!("ext_{}", self.next_call.fetch_add(1, Ordering::SeqCst));
         let args = match self.tool_call(&call_id, name, args, Some(caller)).await {
             Decision::Block { by, reason } => {
-                return Ok(json!({"ok": false, "content": format!("Blocked by extension {by}: {reason}")}))
+                return Ok(
+                    json!({"ok": false, "content": format!("Blocked by extension {by}: {reason}")}),
+                )
             }
             Decision::Allow { args, .. } => args,
         };

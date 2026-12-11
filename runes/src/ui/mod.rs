@@ -189,7 +189,10 @@ impl Server {
                     UiRequest::Confirm { text } => rpc::request(
                         rpc_id,
                         method::CONFIRM,
-                        ConfirmParams { text: text.clone(), from },
+                        ConfirmParams {
+                            text: text.clone(),
+                            from,
+                        },
                     ),
                     UiRequest::Select { title, options } => rpc::request(
                         rpc_id,
@@ -322,7 +325,10 @@ impl Server {
         }
     }
 
-    fn on_command_reply(&mut self, reply: Result<Result<RunReply, String>, oneshot::error::RecvError>) {
+    fn on_command_reply(
+        &mut self,
+        reply: Result<Result<RunReply, String>, oneshot::error::RecvError>,
+    ) {
         let Some((id, _)) = self.command.take() else {
             return;
         };
@@ -381,5 +387,6 @@ fn busy() -> (i64, String) {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, (i64, String)> {
-    serde_json::from_value(params).map_err(|e| (code::INVALID_PARAMS, format!("invalid params: {e}")))
+    serde_json::from_value(params)
+        .map_err(|e| (code::INVALID_PARAMS, format!("invalid params: {e}")))
 }

@@ -14,9 +14,19 @@ pub mod code {
 /// One incoming line, classified.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
-    Request { id: Value, method: String, params: Value },
-    Notification { method: String, params: Value },
-    Response { id: Value, result: Result<Value, String> },
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Value,
+        result: Result<Value, String>,
+    },
 }
 
 impl Message {
@@ -84,7 +94,9 @@ mod tests {
             })
         );
         assert_eq!(
-            Message::parse(r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32000,"message":"busy"}}"#),
+            Message::parse(
+                r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32000,"message":"busy"}}"#
+            ),
             Ok(Message::Response {
                 id: json!("a"),
                 result: Err("busy".into())

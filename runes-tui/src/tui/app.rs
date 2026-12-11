@@ -43,9 +43,15 @@ pub enum Action {
     Quit,
     Slash(Slash),
     /// Run an extension's `/command`.
-    Run { name: String, args: String },
+    Run {
+        name: String,
+        args: String,
+    },
     /// Answer the extension question with this id.
-    Answer { id: u64, reply: Answer },
+    Answer {
+        id: u64,
+        reply: Answer,
+    },
 }
 
 /// What an extension asks the user, from `ui/confirm` or `ui/select`.
@@ -202,11 +208,15 @@ impl App {
             }
             Event::Notice { text } => self.entries.push(Entry::Notice(sanitize(&text))),
             Event::Error { text } => self.entries.push(Entry::Error(sanitize(&text))),
-            Event::TurnEnd { outcome, elapsed_ms } => {
+            Event::TurnEnd {
+                outcome,
+                elapsed_ms,
+            } => {
                 self.busy = None;
                 self.flash = None; // e.g. "stopping…" is done
                 let elapsed = Duration::from_millis(elapsed_ms);
-                self.entries.push(Entry::TurnEnd(turn_summary(elapsed, outcome)));
+                self.entries
+                    .push(Entry::TurnEnd(turn_summary(elapsed, outcome)));
             }
         }
     }
@@ -235,7 +245,8 @@ impl App {
 
     /// `ui/confirm` or `ui/select` from an extension. Answer with `Action::Answer`.
     pub fn question(&mut self, id: u64, from: String, request: Question) {
-        self.entries.push(Entry::Question(question_text(&from, &request)));
+        self.entries
+            .push(Entry::Question(question_text(&from, &request)));
         self.pending.push_back(Pending {
             id,
             from,
@@ -414,8 +425,10 @@ impl App {
             Answer::Select(Some(c)) => c.clone(),
             Answer::Select(None) => "nothing".to_string(),
         };
-        self.entries
-            .push(Entry::Notice(sanitize(&format!("you answered {}: {said}", q.from))));
+        self.entries.push(Entry::Notice(sanitize(&format!(
+            "you answered {}: {said}",
+            q.from
+        ))));
         Some(Action::Answer { id: q.id, reply })
     }
 
@@ -536,7 +549,10 @@ mod tests {
     fn enter_submits_trimmed_text_and_clears_the_input() {
         let mut app = App::new();
         type_str(&mut app, " fix it ");
-        assert_eq!(press(&mut app, KeyCode::Enter), Action::Submit("fix it".into()));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Submit("fix it".into())
+        );
         assert!(app.editor.is_empty());
     }
 
@@ -650,9 +666,14 @@ mod tests {
         assert!(matches!(&app.entries[0], Entry::User(t) if t == "earlier"));
         assert!(matches!(&app.entries[2], Entry::User(t) if t == "now"));
         assert!(matches!(&app.entries[3], Entry::Assistant(t) if t == "half a rep"));
-        assert!(matches!(&app.entries[4], Entry::Tool { label, state: ToolState::Running, .. } if label == "bash make"));
+        assert!(
+            matches!(&app.entries[4], Entry::Tool { label, state: ToolState::Running, .. } if label == "bash make")
+        );
         let shown = app.busy.unwrap().elapsed();
-        assert!(shown >= Duration::from_millis(4_900) && shown < Duration::from_secs(7), "{shown:?}");
+        assert!(
+            shown >= Duration::from_millis(4_900) && shown < Duration::from_secs(7),
+            "{shown:?}"
+        );
     }
 
     #[test]
@@ -662,7 +683,9 @@ mod tests {
         app.command_done(Ok(Some("deploying".into())));
         assert!(app.busy.is_none());
         assert!(matches!(app.entries.last(), Some(Entry::Notice(t)) if t == "deploying"));
-        app.apply(Event::TurnStart { prompt: "Deploy it".into() });
+        app.apply(Event::TurnStart {
+            prompt: "Deploy it".into(),
+        });
         assert!(app.busy.is_some());
     }
 

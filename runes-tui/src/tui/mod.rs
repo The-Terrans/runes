@@ -151,7 +151,11 @@ impl Loop {
                     format!("/{name} {args}")
                 };
                 app.start_turn(line);
-                self.send(method::COMMAND, json!({ "name": name, "args": args }), Sent::Command);
+                self.send(
+                    method::COMMAND,
+                    json!({ "name": name, "args": args }),
+                    Sent::Command,
+                );
             }
             Action::Answer { id, reply } => self.client.answer(id, reply),
             Action::Cancel => {
@@ -175,7 +179,11 @@ impl Loop {
                         .iter()
                         .flat_map(|h| &h.tools)
                         .map(|t| {
-                            let from = if t.from == "runes" { String::new() } else { format!(" ({})", t.from) };
+                            let from = if t.from == "runes" {
+                                String::new()
+                            } else {
+                                format!(" ({})", t.from)
+                            };
                             format!("{}{from} — {}", t.name, t.description)
                         })
                         .collect::<Vec<_>>()
@@ -184,8 +192,10 @@ impl Loop {
                 }
                 Slash::Session => {
                     if let Some(h) = &app.hello {
-                        app.entries
-                            .push(Entry::Notice(format!("session {} · {}", h.session_id, h.session_path)));
+                        app.entries.push(Entry::Notice(format!(
+                            "session {} · {}",
+                            h.session_id, h.session_path
+                        )));
                     }
                 }
                 Slash::Clear => self.send(method::CLEAR, json!({}), Sent::Clear),

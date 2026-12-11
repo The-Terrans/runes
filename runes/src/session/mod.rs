@@ -107,7 +107,10 @@ impl Session {
                 }
             }
         }
-        let file = tokio::fs::OpenOptions::new().append(true).open(path).await?;
+        let file = tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .await?;
         let id = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())

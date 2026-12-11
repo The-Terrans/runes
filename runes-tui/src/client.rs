@@ -15,10 +15,17 @@ use crate::tui::app::{Answer, Question};
 pub enum Incoming {
     Event(Broadcast),
     /// `ui/confirm` or `ui/select`; answer with `Client::answer`.
-    Question { id: u64, from: String, question: Question },
+    Question {
+        id: u64,
+        from: String,
+        question: Question,
+    },
     Notify(NotifyParams),
     /// The reply to one of our requests.
-    Reply { id: u64, result: Result<Value, String> },
+    Reply {
+        id: u64,
+        result: Result<Value, String>,
+    },
 }
 
 pub struct Client {
@@ -33,7 +40,11 @@ impl Client {
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             while let Some(line) = out_rx.recv().await {
-                if writer.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+                if writer
+                    .write_all(format!("{line}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -143,7 +154,9 @@ mod tests {
 
     #[test]
     fn sorts_events_questions_notifications_and_replies() {
-        let ev = classify(r#"{"jsonrpc":"2.0","method":"event","params":{"type":"text","ts":3,"text":"hi"}}"#);
+        let ev = classify(
+            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"text","ts":3,"text":"hi"}}"#,
+        );
         assert_eq!(
             ev,
             Ok(Some(Incoming::Event(Broadcast {
@@ -151,7 +164,9 @@ mod tests {
                 event: Event::Text { text: "hi".into() }
             })))
         );
-        let q = classify(r#"{"jsonrpc":"2.0","id":4,"method":"ui/select","params":{"title":"T","options":["a"],"from":"x"}}"#);
+        let q = classify(
+            r#"{"jsonrpc":"2.0","id":4,"method":"ui/select","params":{"title":"T","options":["a"],"from":"x"}}"#,
+        );
         assert_eq!(
             q,
             Ok(Some(Incoming::Question {
@@ -164,12 +179,19 @@ mod tests {
             }))
         );
         let r = classify(r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"busy"}}"#);
-        assert_eq!(r, Ok(Some(Incoming::Reply { id: 2, result: Err("busy".into()) })));
+        assert_eq!(
+            r,
+            Ok(Some(Incoming::Reply {
+                id: 2,
+                result: Err("busy".into())
+            }))
+        );
     }
 
     #[test]
     fn unknown_events_are_skipped_and_unknown_requests_refused() {
-        let future = classify(r#"{"jsonrpc":"2.0","method":"event","params":{"type":"from_v9","ts":1}}"#);
+        let future =
+            classify(r#"{"jsonrpc":"2.0","method":"event","params":{"type":"from_v9","ts":1}}"#);
         assert_eq!(future, Ok(None));
         let req = classify(r#"{"jsonrpc":"2.0","id":5,"method":"ui/draw_a_cat","params":{}}"#);
         assert!(matches!(req, Err((Some(id), _)) if id == json!(5)));

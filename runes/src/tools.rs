@@ -324,7 +324,9 @@ mod tests {
         assert!(out.contains("continue with offset=4"), "{out}");
 
         // Reading to the end must not advertise a next page.
-        let out = read(&json!({"path":"a.txt","offset":3}), &dir).await.unwrap();
+        let out = read(&json!({"path":"a.txt","offset":3}), &dir)
+            .await
+            .unwrap();
         assert!(!out.contains("continue with offset"), "{out}");
     }
 
@@ -370,17 +372,22 @@ mod tests {
         write(&json!({"path":"a.txt","content":"abc"}), &dir)
             .await
             .unwrap();
-        let err = edit(&json!({"path":"a.txt","old_text":"zzz","new_text":"q"}), &dir)
-            .await
-            .unwrap_err()
-            .to_string();
+        let err = edit(
+            &json!({"path":"a.txt","old_text":"zzz","new_text":"q"}),
+            &dir,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("not found"), "{err}");
     }
 
     #[tokio::test]
     async fn bash_captures_output_and_exit_code() {
         let dir = tmp("bash");
-        let out = bash(&json!({"command":"echo hi; exit 3"}), &dir).await.unwrap();
+        let out = bash(&json!({"command":"echo hi; exit 3"}), &dir)
+            .await
+            .unwrap();
         assert!(out.starts_with("exit 3"), "{out}");
         assert!(out.contains("hi"), "{out}");
     }

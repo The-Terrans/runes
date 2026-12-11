@@ -13,8 +13,14 @@ use super::{now_ms, Host};
 #[derive(Debug, PartialEq)]
 pub enum Decision {
     /// Run with these args. `rewritten_by` names every extension that changed them.
-    Allow { args: Value, rewritten_by: Vec<String> },
-    Block { by: String, reason: String },
+    Allow {
+        args: Value,
+        rewritten_by: Vec<String>,
+    },
+    Block {
+        by: String,
+        reason: String,
+    },
 }
 
 impl Host {
@@ -68,7 +74,13 @@ impl Host {
 
     /// `tool_call`: config order. The first block wins; a rewrite feeds the next one.
     /// `skip` is the extension that asked for this call through `tools/execute`.
-    pub async fn tool_call(&self, call_id: &str, name: &str, mut args: Value, skip: Option<usize>) -> Decision {
+    pub async fn tool_call(
+        &self,
+        call_id: &str,
+        name: &str,
+        mut args: Value,
+        skip: Option<usize>,
+    ) -> Decision {
         let mut rewritten_by = Vec::new();
         for (i, ext) in self.exts.iter().enumerate() {
             if Some(i) == skip || !ext.wants("tool_call") {

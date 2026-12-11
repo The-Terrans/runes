@@ -80,7 +80,12 @@ fn rpc_mode_speaks_the_protocol_on_stdio() {
     assert_eq!(line()["params"]["type"], "snapshot");
 
     let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "quit"})).unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "quit"})
+    )
+    .unwrap();
     // The reply must make it out even though runes exits right after.
     assert_eq!(line(), json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
     let out = finish(child, Duration::from_secs(5));
@@ -121,13 +126,28 @@ fn script(home: &Home, name: &str, body: &str) -> String {
 fn it_starts_the_ui_and_ends_when_the_ui_quits() {
     let home = Home::new("launch");
     let ui = format!("python3 {}", script(&home, "ui.py", FAKE_UI));
-    let out = finish(home.runes(&["--ui", &ui]).spawn().unwrap(), Duration::from_secs(10));
+    let out = finish(
+        home.runes(&["--ui", &ui]).spawn().unwrap(),
+        Duration::from_secs(10),
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{stdout} {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{stdout} {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     // The UI had the terminal (here: our pipe), then runes printed the session.
     assert!(stdout.contains("ui got quit reply"), "{stdout}");
-    assert!(stdout.lines().last().unwrap().starts_with("session "), "{stdout}");
-    assert_eq!(std::fs::read_dir(home.0.join(".runes/run")).unwrap().count(), 0);
+    assert!(
+        stdout.lines().last().unwrap().starts_with("session "),
+        "{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_dir(home.0.join(".runes/run"))
+            .unwrap()
+            .count(),
+        0
+    );
 }
 
 #[test]
@@ -135,9 +155,17 @@ fn the_configured_ui_is_used_and_tilde_is_expanded() {
     let home = Home::new("config-ui");
     script(&home, "ui.py", FAKE_UI);
     std::fs::create_dir_all(home.0.join(".runes")).unwrap();
-    std::fs::write(home.0.join(".runes/config.json"), r#"{"ui": ["python3", "~/ui.py"]}"#).unwrap();
+    std::fs::write(
+        home.0.join(".runes/config.json"),
+        r#"{"ui": ["python3", "~/ui.py"]}"#,
+    )
+    .unwrap();
     let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(10));
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("ui got quit reply"));
 }
 
@@ -148,11 +176,20 @@ fn a_ui_that_exits_or_fails_before_connecting_leaves_nothing_behind() {
         ("python3 -c pass", "exited before connecting"),
         ("/nonexistent/ui", "failed to start"),
     ] {
-        let out = finish(home.runes(&["--ui", ui]).spawn().unwrap(), Duration::from_secs(10));
+        let out = finish(
+            home.runes(&["--ui", ui]).spawn().unwrap(),
+            Duration::from_secs(10),
+        );
         assert_eq!(out.status.code(), Some(1));
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(expect), "{ui}: {err}");
     }
-    assert_eq!(home.sessions(), 0, "no session for a UI that never connected");
-    assert!(!Path::new(&home.0.join(".runes/run")).read_dir().is_ok_and(|mut d| d.next().is_some()));
+    assert_eq!(
+        home.sessions(),
+        0,
+        "no session for a UI that never connected"
+    );
+    assert!(!Path::new(&home.0.join(".runes/run"))
+        .read_dir()
+        .is_ok_and(|mut d| d.next().is_some()));
 }

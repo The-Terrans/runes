@@ -42,10 +42,22 @@ fn fixed(seq: Vec<[u8; 3]>) -> impl FnMut() -> std::io::Result<[u8; 3]> {
 
 #[test]
 fn id_is_utc_time_then_six_hex_chars() {
-    assert_eq!(id::make(at(T), [0xa7, 0xf3, 0xc1]).unwrap(), "2026-12-10T14-32-05Z-a7f3c1");
-    assert_eq!(id::make(at(0), [0, 0, 0x0f]).unwrap(), "1970-01-01T00-00-00Z-00000f");
-    assert_eq!(id::make(at(1_709_251_199), [0xff; 3]).unwrap(), "2024-02-29T23-59-59Z-ffffff");
-    assert_eq!(id::make(at(951_868_800), [1, 2, 3]).unwrap(), "2000-03-01T00-00-00Z-010203");
+    assert_eq!(
+        id::make(at(T), [0xa7, 0xf3, 0xc1]).unwrap(),
+        "2026-12-10T14-32-05Z-a7f3c1"
+    );
+    assert_eq!(
+        id::make(at(0), [0, 0, 0x0f]).unwrap(),
+        "1970-01-01T00-00-00Z-00000f"
+    );
+    assert_eq!(
+        id::make(at(1_709_251_199), [0xff; 3]).unwrap(),
+        "2024-02-29T23-59-59Z-ffffff"
+    );
+    assert_eq!(
+        id::make(at(951_868_800), [1, 2, 3]).unwrap(),
+        "2000-03-01T00-00-00Z-010203"
+    );
 
     assert!(id::is_id("2026-12-10T14-32-05Z-a7f3c1"));
     assert!(!id::is_id("1796913125"), "an old flat id");
@@ -59,7 +71,10 @@ fn id_is_utc_time_then_six_hex_chars() {
 
 #[test]
 fn slug_flattens_the_path() {
-    assert_eq!(id::slug(Path::new("/home/user/pria-random/rust-harness")), "home-user-pria-random-rust-harness");
+    assert_eq!(
+        id::slug(Path::new("/home/user/pria-random/rust-harness")),
+        "home-user-pria-random-rust-harness"
+    );
     assert_eq!(id::slug(Path::new("/")), "root");
 }
 
@@ -67,11 +82,19 @@ fn slug_flattens_the_path() {
 async fn two_sessions_in_the_same_second_get_their_own_files() {
     let d = tmp("same-second");
     let mut random = id::random_suffix;
-    let a = Session::create_with(&d, "m", Path::new("/work/a"), at(T), &mut random).await.unwrap();
-    let b = Session::create_with(&d, "m", Path::new("/work/a"), at(T), &mut random).await.unwrap();
+    let a = Session::create_with(&d, "m", Path::new("/work/a"), at(T), &mut random)
+        .await
+        .unwrap();
+    let b = Session::create_with(&d, "m", Path::new("/work/a"), at(T), &mut random)
+        .await
+        .unwrap();
 
     assert_ne!(a.path(), b.path());
-    assert!(a.id.starts_with("2026-12-10T14-32-05Z-") && id::is_id(&a.id), "{}", a.id);
+    assert!(
+        a.id.starts_with("2026-12-10T14-32-05Z-") && id::is_id(&a.id),
+        "{}",
+        a.id
+    );
     assert_eq!(a.path(), d.join("work-a").join(format!("{}.jsonl", a.id)));
     for s in [&a, &b] {
         let raw = std::fs::read_to_string(s.path()).unwrap();
@@ -85,7 +108,9 @@ async fn two_sessions_in_the_same_second_get_their_own_files() {
 async fn a_taken_suffix_is_retried_and_never_overwritten() {
     let d = tmp("collision");
     let cwd = Path::new("/work/a");
-    let first = Session::create_with(&d, "m", cwd, at(T), &mut fixed(vec![[1; 3]])).await.unwrap();
+    let first = Session::create_with(&d, "m", cwd, at(T), &mut fixed(vec![[1; 3]]))
+        .await
+        .unwrap();
     let before = std::fs::read_to_string(first.path()).unwrap();
 
     let second = Session::create_with(&d, "m", cwd, at(T), &mut fixed(vec![[1; 3], [2; 3]]))
@@ -101,7 +126,9 @@ async fn a_taken_suffix_is_retried_and_never_overwritten() {
 async fn five_collisions_fail_with_a_clear_error() {
     let d = tmp("five-collisions");
     let cwd = Path::new("/work/a");
-    let first = Session::create_with(&d, "m", cwd, at(T), &mut fixed(vec![[1; 3]])).await.unwrap();
+    let first = Session::create_with(&d, "m", cwd, at(T), &mut fixed(vec![[1; 3]]))
+        .await
+        .unwrap();
     let before = std::fs::read_to_string(first.path()).unwrap();
 
     let mut calls = 0;
@@ -131,7 +158,11 @@ async fn continue_picks_the_newest_session_of_this_project() {
     // Newer and in the same folder, but /a/b-c has the same slug: skipped by its meta cwd.
     log(&d, slug, "2026-12-10T11-00-00Z-dddddd", "/a/b-c");
     // Not a session log, or no meta: skipped.
-    std::fs::write(d.join(slug).join("2026-12-10T13-00-00Z-eeeeee.jsonl"), "not json\n").unwrap();
+    std::fs::write(
+        d.join(slug).join("2026-12-10T13-00-00Z-eeeeee.jsonl"),
+        "not json\n",
+    )
+    .unwrap();
     std::fs::write(d.join(slug).join("notes.jsonl"), "").unwrap();
     // An old flat log for the same cwd, with a bigger number: ignored.
     log(&d, "", "9999999999", cwd);
@@ -142,8 +173,16 @@ async fn continue_picks_the_newest_session_of_this_project() {
         latest("/a/b-c").await.unwrap(),
         Some(d.join(slug).join("2026-12-10T11-00-00Z-dddddd.jsonl"))
     );
-    assert_eq!(latest("/work/c").await.unwrap(), None, "no match: start a new session");
-    assert_eq!(latest("/a-b").await.unwrap(), None, "a parent directory is not a match");
+    assert_eq!(
+        latest("/work/c").await.unwrap(),
+        None,
+        "no match: start a new session"
+    );
+    assert_eq!(
+        latest("/a-b").await.unwrap(),
+        None,
+        "a parent directory is not a match"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -153,13 +192,24 @@ async fn continue_breaks_a_same_second_tie_by_last_write() {
     let older = log(&d, "w", "2026-12-10T09-00-00Z-ffffff", "/w");
     let newer = log(&d, "w", "2026-12-10T09-00-00Z-000000", "/w");
     let touch = |p: &Path, secs: u64| {
-        std::fs::File::options().append(true).open(p).unwrap().set_modified(at(secs)).unwrap()
+        std::fs::File::options()
+            .append(true)
+            .open(p)
+            .unwrap()
+            .set_modified(at(secs))
+            .unwrap()
     };
     touch(&older, T);
     touch(&newer, T + 60);
-    assert_eq!(find::latest_in(&d, Path::new("/w")).await.unwrap(), Some(newer.clone()));
+    assert_eq!(
+        find::latest_in(&d, Path::new("/w")).await.unwrap(),
+        Some(newer.clone())
+    );
     touch(&older, T + 120);
-    assert_eq!(find::latest_in(&d, Path::new("/w")).await.unwrap(), Some(older));
+    assert_eq!(
+        find::latest_in(&d, Path::new("/w")).await.unwrap(),
+        Some(older)
+    );
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -172,7 +222,11 @@ async fn resume_finds_a_session_by_any_unique_part_of_its_id() {
     let old = log(&d, "", "1700000000", "/work/a");
     let by = |part: &'static str| find::by_id_in(&d, part);
 
-    assert_eq!(by("2026-12-10T14-32-05Z-a7f3c1").await.unwrap(), a, "full id");
+    assert_eq!(
+        by("2026-12-10T14-32-05Z-a7f3c1").await.unwrap(),
+        a,
+        "full id"
+    );
     assert_eq!(by("a7f3c1").await.unwrap(), a, "unique suffix");
     assert_eq!(by("1700000000").await.unwrap(), old, "old flat id");
     let (session, msgs) = Session::resume(&old).await.unwrap();
@@ -181,8 +235,14 @@ async fn resume_finds_a_session_by_any_unique_part_of_its_id() {
 
     let err = by("2026-12-10T14").await.unwrap_err().to_string();
     assert!(err.contains("matches 2 sessions"), "{err}");
-    assert!(err.contains("2026-12-10T14-32-05Z-a7f3c1  /work/a"), "{err}");
-    assert!(err.contains("2026-12-10T14-40-00Z-b00000  /work/b"), "{err}");
+    assert!(
+        err.contains("2026-12-10T14-32-05Z-a7f3c1  /work/a"),
+        "{err}"
+    );
+    assert!(
+        err.contains("2026-12-10T14-40-00Z-b00000  /work/b"),
+        "{err}"
+    );
 
     let err = by("zzz").await.unwrap_err().to_string();
     assert!(err.contains("no session matches `zzz`"), "{err}");
@@ -197,7 +257,11 @@ async fn an_ambiguous_resume_lists_at_most_five() {
     }
     let err = find::by_id_in(&d, "2026").await.unwrap_err().to_string();
     assert!(err.contains("matches 7 sessions"), "{err}");
-    assert_eq!(err.lines().filter(|l| l.ends_with("  /w")).count(), 5, "{err}");
+    assert_eq!(
+        err.lines().filter(|l| l.ends_with("  /w")).count(),
+        5,
+        "{err}"
+    );
     assert!(err.contains("and 2 more"), "{err}");
     let _ = std::fs::remove_dir_all(&d);
 }

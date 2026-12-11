@@ -48,7 +48,12 @@ for m in messages():
     )
     .await;
 
-    let names: Vec<_> = r.host.tool_specs().into_iter().map(|t| t.function.name).collect();
+    let names: Vec<_> = r
+        .host
+        .tool_specs()
+        .into_iter()
+        .map(|t| t.function.name)
+        .collect();
     assert_eq!(names, ["shout"]);
     let init = &received(&r.dir, "good")[0];
     assert_eq!(init["method"], "initialize");
@@ -57,21 +62,35 @@ for m in messages():
     assert_eq!(init["params"]["cwd"], r.dir.to_string_lossy().as_ref());
 
     let dir = r.dir.clone();
-    eventually("session_start", || hooks(&dir, "good", "session_start").len() == 1).await;
+    eventually("session_start", || {
+        hooks(&dir, "good", "session_start").len() == 1
+    })
+    .await;
     assert!(hooks(&dir, "good", "session_start")[0]["ts"].is_u64());
 
     let events = drain(&mut r.rx);
     let commands = r.host.command_list();
     assert_eq!(commands.len(), 1);
     assert_eq!(
-        (commands[0].name.as_str(), commands[0].description.as_str(), commands[0].from.as_str()),
+        (
+            commands[0].name.as_str(),
+            commands[0].description.as_str(),
+            commands[0].from.as_str()
+        ),
         ("deploy", "Deploy it", "good")
     );
-    let tools: Vec<_> = r.host.tool_list().into_iter().map(|t| (t.name, t.from)).collect();
+    let tools: Vec<_> = r
+        .host
+        .tool_list()
+        .into_iter()
+        .map(|t| (t.name, t.from))
+        .collect();
     assert_eq!(tools[3], ("bash".to_string(), "runes".to_string()));
     assert_eq!(tools[4], ("shout".to_string(), "good".to_string()));
     assert!(
-        errors(&events).iter().any(|e| e.contains("extension old") && e.contains("protocol missing")),
+        errors(&events)
+            .iter()
+            .any(|e| e.contains("extension old") && e.contains("protocol missing")),
         "{events:?}"
     );
     assert!(notices(&events).contains(&"extensions: good".to_string()));
@@ -89,7 +108,10 @@ for m in messages():
     // Nobody waits on `ready()` while the handshake runs.
     let mut r = rig_unready(&url, "ready-late", vec![fake("quick", body)]).await;
     let dir = r.dir.clone();
-    eventually("handshake done", || hooks(&dir, "quick", "session_start").len() == 1).await;
+    eventually("handshake done", || {
+        hooks(&dir, "quick", "session_start").len() == 1
+    })
+    .await;
 
     let prompt = r.agent.prompt("go", never_cancel());
     tokio::time::timeout(Duration::from_secs(3), prompt)
@@ -116,10 +138,10 @@ async fn tool_call_can_allow_block_or_rewrite() {
     let events = drain(&mut r.rx);
     assert_eq!(outcome(&events), Outcome::Done);
 
-    let body = &seen.lock().unwrap()[1];
-    assert!(tool_result(body, "c1").contains("allowed"));
-    assert_eq!(tool_result(body, "c2"), "Blocked by extension guard: nope");
-    assert!(tool_result(body, "c3").contains("rewritten"));
+    let body = seen.lock().unwrap()[1].clone();
+    assert!(tool_result(&body, "c1").contains("allowed"));
+    assert_eq!(tool_result(&body, "c2"), "Blocked by extension guard: nope");
+    assert!(tool_result(&body, "c3").contains("rewritten"));
     assert!(events.contains(&Event::ToolEnd {
         id: "c2".into(),
         ok: false,
@@ -177,9 +199,15 @@ for m in messages():
     r.agent.prompt("go", never_cancel()).await;
     assert_eq!(outcome(&drain(&mut r.rx)), Outcome::Done);
 
-    let body = &seen.lock().unwrap()[1];
-    assert_eq!(tool_result(body, "c1"), "Blocked by extension second: second saw b");
-    assert_eq!(tool_result(body, "c2"), "Blocked by extension first: first says stop");
+    let body = seen.lock().unwrap()[1].clone();
+    assert_eq!(
+        tool_result(&body, "c1"),
+        "Blocked by extension second: second saw b"
+    );
+    assert_eq!(
+        tool_result(&body, "c2"),
+        "Blocked by extension first: first says stop"
+    );
     let seen_by_second: Vec<_> = hooks(&r.dir, "second", "tool_call")
         .iter()
         .map(|d| d["args"]["command"].clone())
@@ -230,12 +258,16 @@ for m in messages():
     r.agent.prompt("go", never_cancel()).await;
     assert_eq!(outcome(&drain(&mut r.rx)), Outcome::Done);
 
-    let body = &seen.lock().unwrap()[1];
-    assert_eq!(tool_result(body, "c1"), "hi [1] [2]");
+    let body = seen.lock().unwrap()[1].clone();
+    assert_eq!(tool_result(&body, "c1"), "hi [1] [2]");
     let system = body["messages"][0]["content"].as_str().unwrap();
     assert!(system.ends_with("\n\nRule one.\n\nRule two."), "{system}");
     // Context is for this turn only: never saved.
-    assert!(!r.agent.msgs[0].content.as_ref().unwrap().contains("Rule one"));
+    assert!(!r.agent.msgs[0]
+        .content
+        .as_ref()
+        .unwrap()
+        .contains("Rule one"));
     r.finish().await;
 }
 
@@ -256,7 +288,8 @@ async fn slow_hook(test: &str, extra_init: &'static str) -> (Vec<Event>, Value, 
         vec![text("done")],
     ])
     .await;
-    let body: &'static str = Box::leak(format!("EXTRA = {extra_init}\n{SLOW_HOOK}").into_boxed_str());
+    let body: &'static str =
+        Box::leak(format!("EXTRA = {extra_init}\n{SLOW_HOOK}").into_boxed_str());
     let slow = with("slow", json!({"timeouts": {"events": 200}}), body);
     let mut r = rig(&url, test, vec![slow]).await;
 
@@ -306,13 +339,23 @@ for m in messages():
     if m.get("method") == "initialize":
         init(m, events=["tool_call"])
 "#; // never answers a hook
-    let mut r = rig(&url, "strikes", vec![with("mute", json!({"timeouts": {"events": 100}}), body)]).await;
+    let mut r = rig(
+        &url,
+        "strikes",
+        vec![with("mute", json!({"timeouts": {"events": 100}}), body)],
+    )
+    .await;
 
     let started = Instant::now();
     r.agent.prompt("go", never_cancel()).await;
     let events = drain(&mut r.rx);
     assert_eq!(outcome(&events), Outcome::Done);
-    assert!(errors(&events).iter().any(|e| e.contains("3 event timeouts")), "{events:?}");
+    assert!(
+        errors(&events)
+            .iter()
+            .any(|e| e.contains("3 event timeouts")),
+        "{events:?}"
+    );
     // The fourth call skips the disabled extension instead of waiting again.
     assert_eq!(hooks(&r.dir, "mute", "tool_call").len(), 3);
     assert!(started.elapsed() < Duration::from_millis(1500));
@@ -357,7 +400,9 @@ async fn crash_mid_hook_disables_it_and_the_turn_finishes() {
     assert!(tool_result(&body, "c1").contains("survived"));
     let errs = errors(&events);
     assert_eq!(errs.len(), 1, "one warning line: {errs:?}");
-    assert!(errs[0].starts_with("extension crashy:") && errs[0].ends_with("disabled for this session"));
+    assert!(
+        errs[0].starts_with("extension crashy:") && errs[0].ends_with("disabled for this session")
+    );
     r.finish().await;
 }
 

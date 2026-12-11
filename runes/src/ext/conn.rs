@@ -14,10 +14,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch, Notify};
 
-use crate::settings::ExtConfig;
-use crate::queue::{self, Queue};
-use super::spec::Spec;
 use super::now_ms;
+use super::spec::Spec;
+use crate::queue::{self, Queue};
+use crate::settings::ExtConfig;
 
 const MAX_BAD_LINES: u32 = 10;
 const MAX_TIMEOUTS: u32 = 3;
@@ -265,7 +265,10 @@ impl Ext {
             }
         }
 
-        self.log(&format!("no reply to {method} within {} ms", limit.as_millis()));
+        self.log(&format!(
+            "no reply to {method} within {} ms",
+            limit.as_millis()
+        ));
         if wait == Wait::Event && self.timeouts.fetch_add(1, Ordering::SeqCst) + 1 >= MAX_TIMEOUTS {
             self.disable(&format!("{MAX_TIMEOUTS} event timeouts"));
         }
@@ -344,7 +347,9 @@ impl Ext {
             return;
         }
         let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-            self.log(&format!("message with neither method nor id, ignored: {line}"));
+            self.log(&format!(
+                "message with neither method nor id, ignored: {line}"
+            ));
             return;
         };
         let Some(tx) = self.pending.lock().unwrap().remove(&id) else {

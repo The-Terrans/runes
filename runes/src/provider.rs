@@ -102,8 +102,7 @@ pub async fn stream_chat(
 /// Pull complete `\n\n`-terminated frames out of the buffer, keeping the rest.
 pub fn split_frames(buf: &mut String) -> Vec<String> {
     let mut frames = Vec::new();
-    loop {
-        let Some(pos) = buf.find("\n\n") else { break };
+    while let Some(pos) = buf.find("\n\n") {
         let frame: String = buf.drain(..pos + 2).collect();
         frames.push(frame);
     }
@@ -149,7 +148,11 @@ impl Accum {
 }
 
 /// Apply one SSE `data:` payload. Returns true on the `[DONE]` sentinel.
-pub fn apply_data(data: &str, acc: &mut Accum, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<bool> {
+pub fn apply_data(
+    data: &str,
+    acc: &mut Accum,
+    on_text: &mut (dyn FnMut(&str) + Send),
+) -> Result<bool> {
     if data.is_empty() {
         return Ok(false);
     }
@@ -247,8 +250,18 @@ mod tests {
     fn text_deltas_accumulate() {
         let mut acc = Accum::default();
         let mut f = noop();
-        apply_data(r#"{"choices":[{"delta":{"content":"Hel"}}]}"#, &mut acc, &mut f).unwrap();
-        apply_data(r#"{"choices":[{"delta":{"content":"lo"}}]}"#, &mut acc, &mut f).unwrap();
+        apply_data(
+            r#"{"choices":[{"delta":{"content":"Hel"}}]}"#,
+            &mut acc,
+            &mut f,
+        )
+        .unwrap();
+        apply_data(
+            r#"{"choices":[{"delta":{"content":"lo"}}]}"#,
+            &mut acc,
+            &mut f,
+        )
+        .unwrap();
         assert_eq!(acc.text, "Hello");
         assert!(apply_data("[DONE]", &mut acc, &mut f).unwrap());
         assert!(!apply_data(r#"{"choices":[]}"#, &mut acc, &mut f).unwrap());

@@ -22,8 +22,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent::{Event, Outcome, UiReply, UiRequest};
 use conn::{Ext, Fail, Wait};
-use spec::Spec;
 pub use hooks::Decision;
+use spec::Spec;
 use tools::{register, Registry};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -298,7 +298,10 @@ impl Host {
 }
 
 async fn handshake(ext: &Ext, params: Value) {
-    match ext.request("initialize", params, HANDSHAKE_TIMEOUT, Wait::Handshake).await {
+    match ext
+        .request("initialize", params, HANDSHAKE_TIMEOUT, Wait::Handshake)
+        .await
+    {
         Ok(reply) => match Spec::parse(&reply) {
             Ok((spec, warnings)) => {
                 for w in warnings {
@@ -313,4 +316,3 @@ async fn handshake(ext: &Ext, params: Value) {
         Err(Fail::Gone) => {} // already disabled, with its own warning
     }
 }
-

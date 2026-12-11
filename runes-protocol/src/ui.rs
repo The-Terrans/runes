@@ -38,14 +38,33 @@ pub enum Event {
     Hello(Hello),
     /// The conversation so far; sent once, right after `hello`.
     Snapshot(Snapshot),
-    TurnStart { prompt: String },
+    TurnStart {
+        prompt: String,
+    },
     /// The next piece of the reply.
-    Text { text: String },
-    ToolStart { id: String, name: String, args: Value },
-    ToolEnd { id: String, ok: bool, summary: String },
-    Notice { text: String },
-    Error { text: String },
-    TurnEnd { outcome: Outcome, elapsed_ms: u64 },
+    Text {
+        text: String,
+    },
+    ToolStart {
+        id: String,
+        name: String,
+        args: Value,
+    },
+    ToolEnd {
+        id: String,
+        ok: bool,
+        summary: String,
+    },
+    Notice {
+        text: String,
+    },
+    Error {
+        text: String,
+    },
+    TurnEnd {
+        outcome: Outcome,
+        elapsed_ms: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -265,6 +284,9 @@ mod tests {
     fn select_reply_keeps_null_and_command_result_omits_it() {
         let v = serde_json::to_value(SelectReply { choice: None }).unwrap();
         assert_eq!(v, json!({"choice": null}));
-        assert_eq!(serde_json::to_value(CommandResult::default()).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::to_value(CommandResult::default()).unwrap(),
+            json!({})
+        );
     }
 }

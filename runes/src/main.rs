@@ -38,11 +38,8 @@ async fn main() -> Result<()> {
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        let mut value = || -> Result<String> {
-            args.next()
-                .ok_or_else(|| anyhow!("{arg} needs a value"))
-                .map(Into::into)
-        };
+        let mut value =
+            || -> Result<String> { args.next().ok_or_else(|| anyhow!("{arg} needs a value")) };
         match arg.as_str() {
             "-m" | "--model" => cfg.model = value()?,
             "-r" | "--resume" => resume = Some(value()?),
@@ -140,7 +137,15 @@ async fn main() -> Result<()> {
         log: runes_dir.join("logs").join("runes.log"),
     };
     match launched {
-        None => ui::serve(engine, tokio::io::stdin(), tokio::io::stdout(), std::future::pending()).await,
+        None => {
+            ui::serve(
+                engine,
+                tokio::io::stdin(),
+                tokio::io::stdout(),
+                std::future::pending(),
+            )
+            .await
+        }
         Some(ui::Launched { stream, mut child }) => {
             let (reader, writer) = stream.into_split();
             // The UI exiting ends the session even if its socket somehow stays open.
@@ -154,7 +159,10 @@ async fn main() -> Result<()> {
             })
             .await;
             // Let the UI restore the terminal before we print anything.
-            if tokio::time::timeout(Duration::from_secs(2), waiter).await.is_err() {
+            if tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .is_err()
+            {
                 eprintln!("runes: the UI didn't exit; leaving it running");
             }
         }

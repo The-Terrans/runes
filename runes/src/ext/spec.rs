@@ -42,7 +42,12 @@ impl Spec {
         }
         let strings = |v: Option<&Value>| -> Vec<String> {
             v.and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let mut warnings = Vec::new();
@@ -64,7 +69,13 @@ impl Spec {
                     .collect()
             })
             .unwrap_or_default();
-        let list = |k: &str| reply.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+        let list = |k: &str| {
+            reply
+                .get(k)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
         Ok((
             Spec {
                 events,

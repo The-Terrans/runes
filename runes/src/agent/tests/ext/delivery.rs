@@ -41,7 +41,10 @@ async fn a_queue_past_10_mb_disables_the_extension() {
     assert_eq!(outcome(&events), Outcome::Done);
     let errs = errors(&events);
     assert_eq!(errs.len(), 1, "{errs:?}");
-    assert!(errs[0].contains("sleepy") && errs[0].contains("10 MB"), "{errs:?}");
+    assert!(
+        errs[0].contains("sleepy") && errs[0].contains("10 MB"),
+        "{errs:?}"
+    );
     r.finish().await;
 }
 
@@ -67,9 +70,17 @@ for m in messages():
     .await;
     let log = std::fs::read_to_string(&log).unwrap();
     assert!(log.contains("reply with unknown id 999"), "{log}");
-    assert!(log.contains("invalid JSON on stdout, ignored: not json 0"), "{log}");
-    assert!(log.contains("disabled: 10 invalid lines on stdout"), "{log}");
-    assert!(errors(&drain(&mut r.rx)).iter().any(|e| e.contains("noisy")));
+    assert!(
+        log.contains("invalid JSON on stdout, ignored: not json 0"),
+        "{log}"
+    );
+    assert!(
+        log.contains("disabled: 10 invalid lines on stdout"),
+        "{log}"
+    );
+    assert!(errors(&drain(&mut r.rx))
+        .iter()
+        .any(|e| e.contains("noisy")));
     r.finish().await;
 }
 
@@ -105,10 +116,11 @@ for m in messages():
         time.sleep(30)  # ignores it
 "#;
     let r = rig(&url, "shutdown", vec![fake("stubborn", body)]).await;
-    let pid: i32 = std::fs::read_to_string(super::log_path(&r.dir, "stubborn").with_extension("jsonl.pid"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let pid: i32 =
+        std::fs::read_to_string(super::log_path(&r.dir, "stubborn").with_extension("jsonl.pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
 
     let started = Instant::now();
     r.host.shutdown().await;
@@ -119,11 +131,21 @@ for m in messages():
     );
     let methods: Vec<_> = received(&r.dir, "stubborn")
         .iter()
-        .map(|m| m["params"]["event"].as_str().or(m["method"].as_str()).unwrap().to_string())
+        .map(|m| {
+            m["params"]["event"]
+                .as_str()
+                .or(m["method"].as_str())
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert_eq!(methods, ["initialize", "session_end", "shutdown"]);
     // SAFETY: signal 0 only checks whether the process exists.
-    assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "process {pid} still alive");
+    assert_ne!(
+        unsafe { libc::kill(pid, 0) },
+        0,
+        "process {pid} still alive"
+    );
     r.finish().await;
 }
 

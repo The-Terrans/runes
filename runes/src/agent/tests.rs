@@ -9,7 +9,6 @@ use super::*;
 
 pub(crate) mod ext;
 
-
 // ------------------------------------------------------------ fake provider
 
 /// One SSE frame, sent after `delay_ms`.
@@ -126,7 +125,11 @@ async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>,
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     let host = Host::empty(tx);
-    (Agent::new(cfg, Vec::new(), dir.clone(), session, host), rx, dir)
+    (
+        Agent::new(cfg, Vec::new(), dir.clone(), session, host),
+        rx,
+        dir,
+    )
 }
 
 pub(crate) fn never_cancel() -> watch::Receiver<bool> {
@@ -195,7 +198,12 @@ async fn streams_text_and_ends_once() {
     agent.prompt("hi", never_cancel()).await;
     let events = drain(&mut rx);
 
-    assert_eq!(events[0], Event::TurnStart { prompt: "hi".into() });
+    assert_eq!(
+        events[0],
+        Event::TurnStart {
+            prompt: "hi".into()
+        }
+    );
     assert_eq!(events[1], Event::Text("Hel".into()));
     assert_eq!(events[2], Event::Text("lo".into()));
     assert_eq!(outcome(&events), Outcome::Done);
@@ -220,9 +228,9 @@ async fn runs_tools_and_sends_results_back() {
         name: "read".into(),
         args: r#"{"path":"note.txt"}"#.into(),
     }));
-    assert!(events.iter().any(
-        |e| matches!(e, Event::ToolEnd { id, ok: true, .. } if id == "call_1")
-    ));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::ToolEnd { id, ok: true, .. } if id == "call_1")));
     assert_eq!(outcome(&events), Outcome::Done);
 
     let second = &seen.lock().unwrap()[1];
@@ -248,8 +256,10 @@ async fn cancel_mid_stream_keeps_partial_text_and_next_turn_works() {
     .await;
     let (mut agent, mut rx, _) = agent(&url, "cancel-stream").await;
 
-    let (events, elapsed) =
-        prompt_then_cancel(&mut agent, &mut rx, "first", |e| matches!(e, Event::Text(_))).await;
+    let (events, elapsed) = prompt_then_cancel(&mut agent, &mut rx, "first", |e| {
+        matches!(e, Event::Text(_))
+    })
+    .await;
 
     assert_eq!(outcome(&events), Outcome::Cancelled);
     assert!(elapsed < Duration::from_secs(2), "cancel took {elapsed:?}");
@@ -359,7 +369,10 @@ async fn resumed_sessions_get_a_fresh_system_prompt_first() {
         .collect();
     assert_eq!(roles, ["system", "user", "assistant", "user"]);
     let system = body["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains(&format!("Working directory: {}", dir.display())), "{system}");
+    assert!(
+        system.contains(&format!("Working directory: {}", dir.display())),
+        "{system}"
+    );
 
     // The system prompt is rebuilt each run, never logged.
     let log = std::fs::read_to_string(agent.session.path()).unwrap();
