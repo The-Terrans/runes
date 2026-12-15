@@ -115,7 +115,7 @@ runes → extension:
 ```json
 {"jsonrpc":"2.0","id":0,"method":"initialize","params":{
   "protocol": 1,
-  "runes_version": "0.3.0",
+  "runes_version": "0.4.0",
   "session_id": "1794554005",
   "cwd": "/home/user/project",
   "model": "gpt-4o-mini"
