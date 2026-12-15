@@ -153,7 +153,8 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **Compaction** — summarize when the transcript passes a token budget
-2. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching
-3. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
+1. **Compaction** — summarize when the transcript passes a token budget,
+   see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md)
+2. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
    see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md)
+3. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching

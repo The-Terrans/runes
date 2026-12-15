@@ -133,7 +133,7 @@ which is what lets one UI replace another.
 ### Gap between built and designed
 
 - `snapshot.running` is always `null` in 0.3: the one UI connects before any turn can start. The
-  tracking behind it is built and tested, ready for 0.5 and 0.6.
+  tracking behind it is built and tested, ready for 0.6 and 0.7.
 - The socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: the UI starts before the session
   exists, and the file is removed as soon as the UI connects.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
@@ -150,13 +150,14 @@ which is what lets one UI replace another.
 - [x] **0.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
       plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
 - [ ] **0.4** — compaction when the transcript passes a token budget
-- [ ] **0.5** — multiple clients: several UIs on one session (first answer to a `ui/*` request
-      wins; the engine stays up while any UI is connected)
-- [ ] **0.6** — background mode: the engine keeps running after the last UI closes, and a UI can
-      reattach (needs a way to list running sessions and an idle shutdown)
-- [ ] **0.7** — providers and auth: Anthropic and Gemini built in, one API key per provider
+      (see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md))
+- [ ] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
       (env var or `~/.runes/auth.json`), models picked as `provider/model`
       (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md))
+- [ ] **0.6** — multiple clients: several UIs on one session (first answer to a `ui/*` request
+      wins; the engine stays up while any UI is connected)
+- [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
+      reattach (needs a way to list running sessions and an idle shutdown)
 
 ## Drift signals
 
@@ -172,4 +173,5 @@ If any of these become true, the project lost its point:
 ## Open questions
 
 - Do I need a second snapshotting layer (files before edits), or is the session log enough?
-- Compaction: model-summarised, or a structural truncation I can predict?
+- Compaction: model-summarised, or a structural truncation I can predict? 0.4 summarises with the
+  model; truncation is being researched (cli-todo task 228).

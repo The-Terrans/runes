@@ -1,6 +1,6 @@
 # UI design
 
-**Status: implemented in 0.3**, for one UI at a time (multiple clients are 0.5). Where the build
+**Status: implemented in 0.3**, for one UI at a time (multiple clients are 0.6). Where the build
 had to pick something this design left open, see "Implementation notes (0.3)" at the end.
 
 runes is a pure engine. It never draws anything. It broadcasts what happens (each streamed word,
@@ -25,7 +25,7 @@ user sees, it belongs in the UI. See "Three parts" in [GOAL.md](GOAL.md).
 
 ## Non-goals
 
-- More than one UI at a time, until 0.5 (multiple clients).
+- More than one UI at a time, until 0.6 (multiple clients).
 - UI-specific features in the engine: no layouts, colors, keybindings, or widgets in the protocol.
 - A built-in UI. The engine binary contains no drawing code.
 - A scripting-language terminal UI as the usual setup. That would bring back Node or Python, which
@@ -260,7 +260,7 @@ An extension can let the model ask questions too: it adds a tool, such as `ask_u
 1. **Find `runes-tui` automatically?** When no UI is configured, runes could start `runes-tui` if
    it's installed next to it. That saves one config line, but quietly makes it a default UI again.
    This design says no: runes prints the config line instead.
-2. **Reconnecting** (planned for 0.6, background mode). This design exits when the UI disconnects. Keeping the engine alive so a UI can
+2. **Reconnecting** (planned for 0.7, background mode). This design exits when the UI disconnects. Keeping the engine alive so a UI can
    reattach (like `tmux attach`) needs a way to find running sessions.
 
 ## Implementation notes (0.3)
@@ -270,7 +270,7 @@ Where the build had to choose something this design didn't say.
 - **Socket name.** `~/.runes/run/<pid>.sock` instead of `<session-id>.sock`: the UI starts before
   the session exists, so a UI that fails leaves no session behind. The directory is mode `0700`.
 - **`snapshot.running` is always `null` for now.** The one UI connects before any turn can start.
-  runes still tracks the running turn from its events, ready for 0.5 and 0.6; runes-tui already
+  runes still tracks the running turn from its events, ready for 0.6 and 0.7; runes-tui already
   draws it (tested).
 - **Exit status.** No UI configured, or a UI that never connects: exit 1. Otherwise 0. With `--rpc`,
   stdout carries protocol lines only; elsewhere runes prints `session <id> · <path>` after the UI

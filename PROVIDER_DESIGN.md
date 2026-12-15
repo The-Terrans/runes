@@ -1,9 +1,9 @@
 # Provider design
 
-**Status: design only. Planned for 0.7. Today runes has one OpenAI-compatible provider, set with
+**Status: design only. Planned for 0.5. Today runes has one OpenAI-compatible provider, set with
 `RUNES_BASE_URL`, `RUNES_API_KEY`, and `RUNES_MODEL`.**
 
-A provider is the API runes sends the conversation to. 0.7 adds Anthropic and Gemini next to the
+A provider is the API runes sends the conversation to. 0.5 adds Anthropic and Gemini next to the
 existing OpenAI-compatible provider, one API key per provider, and a single way to pick a model:
 `provider/model`.
 
@@ -81,6 +81,9 @@ Model names here are examples.
 Built-in names need no entry in `config.json`. `RUNES_BASE_URL` and `RUNES_API_KEY` keep working
 for `openai`, so today's setup doesn't break.
 
+A built-in can still have an entry under `"providers"`, holding only `compaction` and `models`
+(see the table below). It must not set `kind`, `base_url` or `api_key_env`.
+
 ## Custom providers
 
 Added under `"providers"` in `~/.runes/config.json`:
@@ -90,8 +93,11 @@ Added under `"providers"` in `~/.runes/config.json`:
 | `kind` | yes | Which API format it speaks. Only `"openai"` for now. |
 | `base_url` | yes | Where to send requests. |
 | `api_key_env` | no | Environment variable holding the key. Without it, runes looks in `auth.json` under the provider's name, and sends no key if there is none (fine for local servers like Ollama). |
+| `compaction` | no | Compaction settings for every model on this provider. See [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md#config). |
+| `models` | no | Per-model settings, keyed by model name: `{"gpt-4o-mini": {"compaction": {...}}}`. Only `compaction` for now. |
 
-A custom provider can't reuse a built-in name.
+A custom provider can't reuse a built-in name: an entry with `kind` under a built-in name is an
+error.
 
 ## Choosing a model
 
