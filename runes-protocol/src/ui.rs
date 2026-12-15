@@ -16,6 +16,7 @@ pub mod method {
     pub const COMMAND: &str = "command";
     pub const CANCEL: &str = "cancel";
     pub const CLEAR: &str = "clear";
+    pub const COMPACT: &str = "compact";
     pub const QUIT: &str = "quit";
     pub const CONFIRM: &str = "ui/confirm";
     pub const SELECT: &str = "ui/select";
@@ -153,6 +154,14 @@ pub struct CommandParams {
     pub name: String,
     #[serde(default)]
     pub args: String,
+}
+
+/// `compact`: summarise the older conversation now. `focus` is added to the summary
+/// instructions. The result is `{}` once done.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct CompactParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
 }
 
 /// Result of `command`. A turn, if the extension asked for one, follows as `turn_start`.

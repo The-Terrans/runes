@@ -50,8 +50,8 @@ runes
 | `--rpc` | no UI: speak the UI protocol on stdin/stdout, for editors and scripts |
 | `-h, --help` | usage |
 
-In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/quit` (sent to runes),
-plus any `/commands` extensions add (`/help` lists them).
+In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
+`/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
 
 ### Other UIs
 
@@ -80,6 +80,25 @@ Extensions can block or rewrite tool calls, replace tool output, add instruction
 tools and `/commands`, and ask you yes/no or pick-one questions (`y`/`n`, `↑`/`↓` + `Enter`, `Esc`).
 Their stderr goes to `~/.runes/logs/<name>.log`. One that crashes, hangs, or stops reading is
 disabled with one warning line, and the turn carries on. Protocol: [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md).
+
+### Compaction
+
+When the conversation nears the model's context window, runes summarises the older part and keeps
+the newest messages word for word. It uses the provider's own token counts, and the window the
+provider reports (OpenRouter does; direct OpenAI doesn't). `/compact [focus]` does it by hand. Set
+the window, or change when it happens, in `~/.runes/config.json`:
+
+```json
+{
+  "compaction": { "threshold": 0.8, "keep_tokens": 20000 },
+  "providers": {
+    "openai": { "models": { "gpt-4o-mini": { "compaction": { "context_tokens": 128000 } } } }
+  }
+}
+```
+
+Without a known window there is no automatic compaction, and runes says so once. Details:
+[COMPACTION_DESIGN.md](COMPACTION_DESIGN.md).
 
 ### Keys
 
@@ -112,13 +131,15 @@ disabled with one warning line, and the turn carries on. Protocol: [EXTENSION_DE
   (e.g. `home-user-app/2026-12-10T14-32-05Z-a7f3c1.jsonl`), replayable with `--resume`;
   older `~/.runes/sessions/<epoch>.jsonl` logs still open with `--resume <epoch>`
 - Resuming shows the earlier conversation, and repairs tool calls left unfinished by a crash
+- Compaction: automatic past a share of the model's context window, or `/compact`; the provider's
+  token counts and window are saved in the session log, and `--resume` comes back compacted
 - Extension host: 7 hooks, live broadcasts, extension tools and `/commands`, questions to the user,
   per-extension queues so a slow extension never stalls a turn, timeouts, and crash isolation
 
 ## Test
 
 ```sh
-cargo test                                   # 114 tests: engine, UI server, CLI, protocol, TUI (needs python3)
+cargo test                                   # 139 tests: engine, UI server, CLI, protocol, TUI (needs python3)
 cargo build
 python3 scripts/mock_provider.py &           # fake OpenAI server on :8799
 RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes --ui ./target/debug/runes-tui
@@ -126,7 +147,9 @@ RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes --ui
 
 With the mock running, any prompt triggers a `read Cargo.toml` tool call, a prompt containing
 "slow" streams one word every 0.2 s, for trying `Esc`, and `bash: <command>` runs that command,
-for trying extensions such as `guard.py` (`bash: rm -rf build` gets blocked).
+for trying extensions such as `guard.py` (`bash: rm -rf build` gets blocked). The mock reports a
+40k-token window and token counts; after one plain prompt, a prompt containing "big" makes the
+next step compact.
 
 ## Layout
 
@@ -153,8 +176,6 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **Compaction** — summarize when the transcript passes a token budget,
-   see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md)
-2. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
+1. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
    see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md)
-3. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching
+2. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching

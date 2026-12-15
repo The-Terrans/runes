@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use runes_protocol::rpc::{self, code, Message};
 use runes_protocol::ui::{
-    self as wire, method, CommandParams, CommandResult, ConfirmParams, ConfirmReply, Hello,
-    NotifyParams, PromptParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
+    self as wire, method, CommandParams, CommandResult, CompactParams, ConfirmParams, ConfirmReply,
+    Hello, NotifyParams, PromptParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
 };
 use runes_protocol::Msg;
 use serde_json::{json, Value};
@@ -242,24 +242,36 @@ impl Server {
                 (true, _) => Err(busy()),
                 (_, Err(e)) => Err(e),
                 (false, Ok(p)) => {
-                    let (cancel, cancel_rx) = watch::channel(false);
-                    let (reply, reply_rx) = oneshot::channel();
-                    let cmd = Command::Run {
-                        name: p.name,
-                        args: p.args,
-                        cancel: cancel_rx,
-                        reply,
-                    };
-                    if self.commands.send(cmd).await.is_err() {
-                        Err((code::FAILED, "the engine stopped".into()))
-                    } else {
-                        self.busy = Some(cancel);
-                        match id {
-                            // Answered when the extension replies.
-                            Some(id) => self.command = Some((id, reply_rx)),
-                            None => self.command = Some((Value::Null, reply_rx)),
-                        }
-                        return Flow::Go;
+                    let started = self
+                        .start_command(id.clone(), |cancel, reply| Command::Run {
+                            name: p.name,
+                            args: p.args,
+                            cancel,
+                            reply,
+                        })
+                        .await;
+                    match started {
+                        // Answered when the extension replies.
+                        Ok(()) => return Flow::Go,
+                        Err(e) => Err(e),
+                    }
+                }
+            },
+            method::COMPACT => match (self.is_busy(), parse::<CompactParams>(params)) {
+                (true, _) => Err(busy()),
+                (_, Err(e)) => Err(e),
+                (false, Ok(p)) => {
+                    let started = self
+                        .start_command(id.clone(), |cancel, reply| Command::Compact {
+                            focus: p.focus,
+                            cancel,
+                            reply,
+                        })
+                        .await;
+                    match started {
+                        // Answered when the summary is in.
+                        Ok(()) => return Flow::Go,
+                        Err(e) => Err(e),
                     }
                 }
             },
@@ -292,6 +304,22 @@ impl Server {
             (None, Ok(_)) => {}
         }
         Flow::Go
+    }
+
+    /// Send a command the engine answers later; the reply goes to request `id`.
+    async fn start_command(
+        &mut self,
+        id: Option<Value>,
+        make: impl FnOnce(watch::Receiver<bool>, oneshot::Sender<Result<RunReply, String>>) -> Command,
+    ) -> Result<(), (i64, String)> {
+        let (cancel, cancel_rx) = watch::channel(false);
+        let (reply, reply_rx) = oneshot::channel();
+        if self.commands.send(make(cancel_rx, reply)).await.is_err() {
+            return Err((code::FAILED, "the engine stopped".into()));
+        }
+        self.busy = Some(cancel);
+        self.command = Some((id.unwrap_or(Value::Null), reply_rx));
+        Ok(())
     }
 
     async fn prompt(&mut self, params: Value) -> Result<Value, (i64, String)> {

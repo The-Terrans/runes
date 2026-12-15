@@ -1,8 +1,8 @@
 //! The agent's side of compaction: when to run it, the summary request, and the rewrite.
 
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
-use super::{cancelled, Agent, Event};
+use super::{cancelled, Agent, Event, RunReply};
 use crate::compact::{self, fmt_tokens, Settings};
 use crate::provider::{self, Msg, Role};
 
@@ -70,6 +70,33 @@ impl Agent {
             ))),
         }
         true
+    }
+
+    /// `/compact [focus]`: compact now, whatever the size. The reply carries no text;
+    /// the result is a `notice`, as for automatic compaction.
+    pub(super) async fn compact_command(
+        &mut self,
+        focus: Option<String>,
+        mut cancel: watch::Receiver<bool>,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    ) {
+        let result = match self.compact(focus.as_deref(), &mut cancel).await {
+            Ok(Some(c)) => {
+                self.settle();
+                self.emit(Event::Notice(format!(
+                    "compacted: {} older messages summarised, {} kept",
+                    c.summarised, c.kept
+                )));
+                Ok(RunReply {
+                    text: None,
+                    turn: false,
+                })
+            }
+            Ok(None) => Err("nothing to compact: only the newest messages are left".into()),
+            Err(Stop::Cancelled) => Err("/compact cancelled".into()),
+            Err(Stop::Failed(e)) => Err(format!("compaction failed: {e:#}")),
+        };
+        let _ = reply.send(result);
     }
 
     /// Summarise the older part of the conversation and keep the newest messages.

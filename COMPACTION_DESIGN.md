@@ -1,8 +1,7 @@
 # Compaction design
 
-**Status: design only. Planned for 0.4. Today runes only warns, with a `notice`, once its own
-estimate of the conversation passes ~120k tokens, and the session stops working when the model's
-limit is hit.**
+**Status: implemented in 0.4.** Where the build chose something this design left open, or differs
+from it, see "Implementation notes (0.4)" at the end.
 
 Compaction keeps a long session going. When the conversation gets close to what the model can read
 at once (its context window), runes asks the model to summarise the older part, then continues
@@ -342,3 +341,28 @@ With the existing fake provider:
    `/props`) should be read for the window.
 3. **Showing the summary in UIs**: a UI could render the summary message differently, e.g.
    collapsed, if the protocol marks it. Not needed yet.
+
+## Implementation notes (0.4)
+
+- **The unknown-window notice comes at the first prompt**, not at startup. The models-API lookup
+  runs in the background from startup, so starting runes never waits on the network; the first
+  model call waits for it, at most 5 s.
+- **A provider window too small for `keep_tokens`** turns automatic compaction off with one
+  `notice` (`automatic compaction is off: keep_tokens (…) must be below …`) instead of exiting:
+  the config is fine, the model is just small. A window from config is still checked at startup.
+- **The summary request is plain text.** The older part goes to the model as one `user` message
+  (`[user]`, `[assistant]`, `[tool call: name args]`, `[tool result]` sections), not as tool
+  messages, so the request needs no tool list and every provider accepts it. Tool arguments are
+  cut at 2,000 characters too, since `write` can carry a whole file.
+- **Rejecting `stream_options`** is recognised as HTTP 400 or 422 whose body mentions
+  `stream_options`. Other 400s are reported as before.
+- **A reply cut off by `Esc`** gets no count and doesn't reset the newest one, so the next check
+  still has a number. A finished reply without a count turns automatic compaction off until one
+  arrives, with one `notice`, only when it could otherwise run.
+- **`kept` counts repaired tool results.** On resume, unfinished tool calls are repaired at each
+  `compaction` line before taking the last `kept` messages, the same way the running agent saw
+  them.
+- **`/compact`** reports through the same `notice` as automatic compaction
+  (`compacted: N older messages summarised, K kept`), and its reply is `{}`. "Nothing to compact"
+  is an error reply. runes-tui shows `/compact` like a turn: busy until the reply, and `Esc`
+  cancels it.

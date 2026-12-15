@@ -113,4 +113,11 @@ pub enum Command {
     Answer { id: u64, reply: UiReply },
     /// Drop the conversation and start over. The session log is kept.
     Clear,
+    /// Summarise the older conversation now (`/compact`). `reply` gets `Ok` with no text
+    /// once done, or why not. Cancelling leaves the conversation as it was.
+    Compact {
+        focus: Option<String>,
+        cancel: watch::Receiver<bool>,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    },
 }

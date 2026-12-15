@@ -431,3 +431,57 @@ async fn ui_confirm_goes_to_the_ui_and_its_answer_comes_back() {
     assert_eq!(reply["result"], json!({"text": "ok=True"}));
     ui.finish().await;
 }
+
+#[tokio::test]
+async fn compact_summarises_now_replies_empty_and_the_next_turn_sees_the_summary() {
+    let (url, seen) = fake_provider(vec![
+        vec![text("the summary")],
+        vec![text("a3")],
+        vec![after(5_000, text("slow"))],
+    ])
+    .await;
+    let history = vec![
+        Msg::user("u1"),
+        Msg::text(Role::Assistant, "a1"),
+        Msg::user("u2"),
+        Msg::text(Role::Assistant, "a2"),
+    ];
+    let mut ui = connect(&url, "compact", history, &[], 64 * 1024).await;
+    ui.until(|v| kind(v) == "snapshot").await;
+
+    let (reply, events) = ui.ask("compact", json!({"focus": "keep the plan"})).await;
+    assert_eq!(reply["result"], json!({}), "{reply}");
+    // The notice may come just before or just after the reply.
+    let mut notices: Vec<String> = events
+        .iter()
+        .filter(|v| kind(v) == "notice")
+        .map(|v| v["params"]["text"].as_str().unwrap().to_string())
+        .collect();
+    if notices.is_empty() {
+        let v = ui.until(|v| kind(v) == "notice").await.pop().unwrap();
+        notices.push(v["params"]["text"].as_str().unwrap().to_string());
+    }
+    assert_eq!(notices, ["compacted: 2 older messages summarised, 2 kept"]);
+    {
+        let seen = seen.lock().unwrap();
+        let system = seen[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(system.ends_with("keep the plan"), "{system}");
+    }
+
+    ui.ask("prompt", json!({"text": "u3"})).await;
+    ui.until(is_turn_end).await;
+    let next: Vec<String> = seen.lock().unwrap()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["content"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(next[1].ends_with("the summary"));
+    assert_eq!(next[2..], ["u2", "a2", "u3"]);
+
+    // Busy: a running turn refuses /compact.
+    ui.ask("prompt", json!({"text": "u4"})).await;
+    let (reply, _) = ui.ask("compact", json!({})).await;
+    assert_eq!(reply["error"]["code"], code::FAILED);
+    ui.finish().await;
+}

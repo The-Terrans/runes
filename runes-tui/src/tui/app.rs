@@ -374,6 +374,10 @@ impl App {
                 self.flash = Some("can't /clear while working · Esc to stop first".into());
                 return Action::None;
             }
+            if matches!(cmd, Slash::Compact(_)) && self.busy.is_some() {
+                self.flash = Some("can't /compact while working · Esc to stop first".into());
+                return Action::None;
+            }
             self.editor.take();
             return Action::Slash(cmd);
         }
@@ -612,6 +616,21 @@ mod tests {
         let mut app = App::new();
         type_str(&mut app, "/tools");
         assert_eq!(press(&mut app, KeyCode::Enter), Action::Slash(Slash::Tools));
+    }
+
+    #[test]
+    fn compact_carries_its_focus_and_waits_while_busy() {
+        let mut app = App::new();
+        type_str(&mut app, "/compact keep the plan");
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Slash(Slash::Compact("keep the plan".into()))
+        );
+        app.start_turn("go".into());
+        type_str(&mut app, "/compact");
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert!(app.flash.as_deref().unwrap().starts_with("can't /compact"));
+        assert_eq!(app.editor.text(), "/compact", "kept for later");
     }
 
     #[test]

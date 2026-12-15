@@ -1,8 +1,10 @@
 //! Slash command names the engine reserves, and `runes --help`.
 
-/// Names extensions can't register: the engine's commands (`/clear`, `/quit` and its
-/// aliases) and the commands runes-tui handles itself.
-pub const BUILTIN: &[&str] = &["quit", "q", "exit", "help", "tools", "session", "clear"];
+/// Names extensions can't register: the engine's commands (`/clear`, `/compact`, `/quit`
+/// and its aliases) and the commands runes-tui handles itself.
+pub const BUILTIN: &[&str] = &[
+    "quit", "q", "exit", "help", "tools", "session", "clear", "compact",
+];
 
 /// A valid command name: letters, digits, and `-`.
 pub fn valid_name(name: &str) -> bool {

@@ -149,7 +149,7 @@ which is what lets one UI replace another.
       (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
 - [x] **0.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
       plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
-- [ ] **0.4** — compaction when the transcript passes a token budget
+- [x] **0.4** — compaction when the transcript passes a token budget
       (see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md))
 - [ ] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
       (env var or `~/.runes/auth.json`), models picked as `provider/model`

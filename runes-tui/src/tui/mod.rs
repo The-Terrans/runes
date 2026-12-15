@@ -199,6 +199,21 @@ impl Loop {
                     }
                 }
                 Slash::Clear => self.send(method::CLEAR, json!({}), Sent::Clear),
+                Slash::Compact(focus) => {
+                    let line = if focus.is_empty() {
+                        "/compact".to_string()
+                    } else {
+                        format!("/compact {focus}")
+                    };
+                    // Busy until the reply; Esc cancels it like a turn.
+                    app.start_turn(line);
+                    let params = if focus.is_empty() {
+                        json!({})
+                    } else {
+                        json!({ "focus": focus })
+                    };
+                    self.send(method::COMPACT, params, Sent::Command);
+                }
                 Slash::Unknown(name) => app.entries.push(Entry::Notice(format!(
                     "unknown command /{name} · /help lists commands"
                 ))),

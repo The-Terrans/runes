@@ -76,6 +76,11 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
                 cancel,
                 reply,
             } => Box::pin(agent.command(name, args, cancel, reply)),
+            Command::Compact {
+                focus,
+                cancel,
+                reply,
+            } => Box::pin(agent.compact_command(focus, cancel, reply)),
         };
         loop {
             tokio::select! {

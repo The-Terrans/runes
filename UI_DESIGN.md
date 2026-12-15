@@ -202,6 +202,7 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 | `command` | `{"name": "deploy", "args": "staging"}` | `{"text": "..."}` to show, or `{}`; if the extension asked for a turn, `turn_start` follows, always after this reply. An error if busy or unknown |
 | `cancel` | `{}` | `{}`; stops the running turn (it ends with `turn_end` / `cancelled`) or command |
 | `clear` | `{}` | `{}`; an error while a turn or command is running |
+| `compact` | `{}` or `{"focus": "..."}` | `{}` once the older conversation is summarised; an error if busy, cancelled, failed, or there is nothing to compact. Since 0.4; see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md#uis) |
 | `quit` | `{}` | `{}`; runes cancels, writes the log, and exits |
 
 `prompt`, `cancel`, and `clear` match the engine's existing commands; `command` and `quit` are new.
