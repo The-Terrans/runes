@@ -13,12 +13,14 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::compact;
 use crate::config::Config;
 use crate::ext::{Decision, Host};
 use crate::provider::{self, Msg, Role, ToolCall};
 use crate::session::Session;
 use crate::tools;
 
+mod compaction;
 mod protocol;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -26,7 +28,6 @@ pub(crate) mod tests;
 pub use protocol::*;
 
 const MAX_STEPS: usize = 40;
-const CONTEXT_WARN_TOKENS: usize = 120_000;
 const SUMMARY_CHARS: usize = 110;
 
 pub struct Agent {
@@ -38,6 +39,8 @@ pub struct Agent {
     /// The conversation between turns, without the system prompt. A UI's `snapshot`
     /// reads it; the turn in progress is tracked from events instead.
     settled: Arc<Mutex<Vec<Msg>>>,
+    /// Token counts and the context window, for compaction.
+    compaction: compact::State,
 }
 
 /// Process commands until every sender is dropped. While a prompt or `/command`
@@ -109,6 +112,7 @@ impl Agent {
             )));
         }
         let settled = Arc::new(Mutex::new(msgs[1..].to_vec()));
+        let compaction = compact::State::new(&cfg.model, session.history());
         Self {
             cfg,
             msgs,
@@ -116,6 +120,7 @@ impl Agent {
             session,
             host,
             settled,
+            compaction,
         }
     }
 
@@ -182,6 +187,7 @@ impl Agent {
 
     pub fn clear(&mut self) {
         self.msgs = vec![Msg::system(system_prompt(&self.cwd))];
+        self.compaction.clear();
         self.settle();
     }
 
@@ -194,17 +200,14 @@ impl Agent {
         };
         let mut specs = tools::specs();
         specs.extend(self.host.tool_specs());
+        let mut compacted = false;
 
-        for step in 0..MAX_STEPS {
+        for _ in 0..MAX_STEPS {
             if is_cancelled(&cancel) {
                 return Ok(Outcome::Cancelled);
             }
-            let tokens = self.approx_tokens();
-            if step > 0 && tokens > CONTEXT_WARN_TOKENS {
-                self.emit(Event::Notice(format!(
-                    "context is ~{}k tokens; consider starting a new session",
-                    tokens / 1000
-                )));
+            if !self.auto_compact(&mut cancel, &mut compacted).await {
+                return Ok(Outcome::Cancelled);
             }
 
             let mut partial = String::new();
@@ -230,14 +233,17 @@ impl Agent {
                 }
                 return Ok(Outcome::Cancelled);
             };
-            let (text, calls) = result?;
+            let provider::Reply { text, calls, usage } = result?;
 
-            self.push(Msg {
-                role: Role::Assistant,
-                content: (!text.is_empty()).then_some(text),
-                tool_calls: (!calls.is_empty()).then(|| calls.clone()),
-                tool_call_id: None,
-            })
+            self.push_reply(
+                Msg {
+                    role: Role::Assistant,
+                    content: (!text.is_empty()).then_some(text),
+                    tool_calls: (!calls.is_empty()).then(|| calls.clone()),
+                    tool_call_id: None,
+                },
+                usage,
+            )
             .await;
 
             if calls.is_empty() {
@@ -349,18 +355,18 @@ impl Agent {
         }
     }
 
-    fn approx_tokens(&self) -> usize {
-        self.msgs.iter().map(Msg::approx_tokens).sum()
-    }
-
     fn emit(&self, ev: Event) {
         // The front-end may already be gone during shutdown; nothing to do then.
         self.host.emit(ev);
     }
 
+    /// Record a message that isn't a full model reply; see `push_reply` for those.
     async fn push(&mut self, m: Msg) {
         if let Err(e) = self.session.append(&m).await {
             self.emit(Event::Notice(format!("session write failed: {e:#}")));
+        }
+        if m.role == Role::Assistant {
+            self.compaction.on_partial();
         }
         self.msgs.push(m);
     }

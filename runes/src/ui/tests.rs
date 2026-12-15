@@ -73,6 +73,7 @@ async fn connect(
         base_url: url.into(),
         api_key: String::new(),
         model: "mock".into(),
+        no_stream_options: Default::default(),
     };
     let agent = Agent::new(cfg, history, dir.clone(), session, host.clone());
     let transcript = agent.transcript();

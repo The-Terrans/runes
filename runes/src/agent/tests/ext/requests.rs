@@ -206,6 +206,7 @@ async fn stub_agent(dir: &Path, host: Arc<Host>) -> Agent {
         base_url: String::new(),
         api_key: String::new(),
         model: "mock".into(),
+        no_stream_options: Default::default(),
     };
     Agent::new(cfg, Vec::new(), dir.to_path_buf(), session, host)
 }

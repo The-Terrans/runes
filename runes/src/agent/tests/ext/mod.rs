@@ -120,6 +120,7 @@ pub async fn rig_unready(url: &str, test: &str, fakes: Vec<Fake>) -> Rig {
         base_url: url.into(),
         api_key: String::new(),
         model: "mock".into(),
+        no_stream_options: Default::default(),
     };
     let session = Session::create_in(&runes.join("sessions"), "mock", &dir)
         .await

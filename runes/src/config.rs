@@ -1,9 +1,13 @@
+use std::sync::atomic::AtomicBool;
+
 use anyhow::Result;
 
 pub struct Config {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    /// Set once the server rejects `stream_options`; then it is never sent again.
+    pub no_stream_options: AtomicBool,
 }
 
 impl Config {
@@ -18,6 +22,7 @@ impl Config {
             base_url,
             api_key,
             model,
+            no_stream_options: AtomicBool::new(false),
         })
     }
 

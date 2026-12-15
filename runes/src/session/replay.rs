@@ -1,0 +1,198 @@
+//! Rebuild a session from its log: messages, the provider's counts, compactions, and saved
+//! context windows.
+
+use serde_json::Value;
+
+use crate::agent::close_dangling_tool_calls;
+use crate::compact;
+use crate::provider::{Msg, Role, Usage};
+
+/// What a log holds, as of its last line.
+#[derive(Default, Debug)]
+pub struct History {
+    pub msgs: Vec<Msg>,
+    /// The provider's count for each assistant message in `msgs`, in order.
+    pub usages: Vec<Option<Usage>>,
+    /// The newest count. `None` before any, or right after a compaction.
+    pub last_usage: Option<Usage>,
+    /// `(provider, model, context_tokens)` for every `context_window` line, oldest first.
+    pub windows: Vec<(String, String, u64)>,
+}
+
+impl History {
+    /// The newest saved window for this provider and model.
+    pub fn window(&self, provider: &str, model: &str) -> Option<u64> {
+        self.windows
+            .iter()
+            .rev()
+            .find(|(p, m, _)| p == provider && m == model)
+            .map(|(_, _, n)| *n)
+    }
+}
+
+/// Read a log line by line. Lines that don't parse are skipped, as before.
+pub fn parse(raw: &str) -> History {
+    let mut h = History::default();
+    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("message") => message(&mut h, &v),
+            Some("compaction") => compaction(&mut h, &v),
+            Some("context_window") => window(&mut h, &v),
+            _ => {}
+        }
+    }
+    h
+}
+
+fn message(h: &mut History, v: &Value) {
+    let Ok(m) = serde_json::from_value::<Msg>(v["message"].clone()) else {
+        return;
+    };
+    if m.role == Role::Assistant {
+        let usage = serde_json::from_value::<Usage>(v["usage"].clone()).ok();
+        h.usages.push(usage);
+        if usage.is_some() {
+            h.last_usage = usage;
+        }
+    }
+    h.msgs.push(m);
+}
+
+/// Replace the messages so far with the summary plus the last `kept` of them. The agent
+/// counted `kept` after repairing unfinished tool calls, so repair first, the same way.
+fn compaction(h: &mut History, v: &Value) {
+    let (Some(summary), Some(kept)) = (v["summary"].as_str(), v["kept"].as_u64()) else {
+        return;
+    };
+    close_dangling_tool_calls(&mut h.msgs);
+    let kept = (kept as usize).min(h.msgs.len());
+    let tail = h.msgs.split_off(h.msgs.len() - kept);
+    let replies = tail.iter().filter(|m| m.role == Role::Assistant).count();
+    h.usages = h.usages.split_off(h.usages.len().saturating_sub(replies));
+    h.msgs = vec![compact::summary_msg(summary)];
+    h.msgs.extend(tail);
+    h.last_usage = None;
+}
+
+fn window(h: &mut History, v: &Value) {
+    let (Some(p), Some(m), Some(n)) = (
+        v["provider"].as_str(),
+        v["model"].as_str(),
+        v["context_tokens"].as_u64(),
+    ) else {
+        return;
+    };
+    h.windows.push((p.into(), m.into(), n));
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn lines(vs: &[Value]) -> String {
+        vs.iter().map(|v| format!("{v}\n")).collect()
+    }
+
+    fn msg(role: &str, text: &str) -> Value {
+        json!({"type": "message", "message": {"role": role, "content": text}})
+    }
+
+    fn reply(text: &str, prompt: u64) -> Value {
+        json!({"type": "message", "message": {"role": "assistant", "content": text},
+               "usage": {"prompt_tokens": prompt, "completion_tokens": 10}})
+    }
+
+    fn texts(h: &History) -> Vec<String> {
+        h.msgs
+            .iter()
+            .map(|m| m.content.clone().unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn counts_are_read_per_reply_and_the_newest_is_last() {
+        let h = parse(&lines(&[
+            json!({"type": "meta", "model": "m"}),
+            msg("user", "a"),
+            reply("b", 100),
+            msg("user", "c"),
+            msg("assistant", "d"),
+        ]));
+        assert_eq!(texts(&h), ["a", "b", "c", "d"]);
+        assert_eq!(h.usages.len(), 2);
+        assert_eq!(h.usages[0].unwrap().prompt_tokens, 100);
+        assert_eq!(h.usages[1], None);
+        assert_eq!(
+            h.last_usage.unwrap().prompt_tokens,
+            100,
+            "a message without a count (cut off by the user) keeps the newest count"
+        );
+    }
+
+    #[test]
+    fn one_and_two_compactions_replay_to_summary_plus_kept() {
+        let first = [
+            msg("user", "a"),
+            reply("b", 100),
+            msg("user", "c"),
+            reply("d", 200),
+            json!({"type": "compaction", "summary": "S1", "kept": 2, "before_tokens": 210}),
+        ];
+        let h = parse(&lines(&first));
+        assert_eq!(texts(&h)[1..], ["c", "d"]);
+        assert!(compact::is_summary(&h.msgs[0]));
+        assert!(h.msgs[0].content.as_deref().unwrap().ends_with("S1"));
+        assert_eq!(h.usages.len(), 1);
+        assert_eq!(h.usages[0].unwrap().prompt_tokens, 200);
+        assert_eq!(h.last_usage, None, "unknown until the next reply");
+
+        let mut second = first.to_vec();
+        second.extend([
+            msg("user", "e"),
+            reply("f", 50),
+            json!({"type": "compaction", "summary": "S2", "kept": 2}),
+            msg("user", "g"),
+            reply("h", 70),
+        ]);
+        let h = parse(&lines(&second));
+        assert_eq!(texts(&h)[1..], ["e", "f", "g", "h"]);
+        assert!(h.msgs[0].content.as_deref().unwrap().ends_with("S2"));
+        assert_eq!(h.usages.len(), 2);
+        assert_eq!(h.last_usage.unwrap().prompt_tokens, 70);
+    }
+
+    #[test]
+    fn kept_counts_repaired_tool_results_like_the_agent_did() {
+        // The run crashed mid-tool; the next run repaired c1 in memory, then compacted
+        // keeping 4 messages: the tool call, its repaired result, "next", and "ok".
+        let h = parse(&lines(&[
+            msg("user", "a"),
+            json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+            ]}}),
+            msg("user", "next"),
+            reply("ok", 10),
+            json!({"type": "compaction", "summary": "S", "kept": 4}),
+        ]));
+        assert_eq!(h.msgs.len(), 5);
+        assert_eq!(h.msgs[1].role, Role::Assistant);
+        assert_eq!(h.msgs[2].tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(texts(&h)[3..], ["next", "ok"]);
+    }
+
+    #[test]
+    fn the_newest_window_for_the_same_provider_and_model_wins() {
+        let h = parse(&lines(&[
+            json!({"type": "context_window", "provider": "openai", "model": "m", "context_tokens": 100}),
+            json!({"type": "context_window", "provider": "openai", "model": "other", "context_tokens": 5}),
+            json!({"type": "context_window", "provider": "openai", "model": "m", "context_tokens": 200}),
+        ]));
+        assert_eq!(h.window("openai", "m"), Some(200));
+        assert_eq!(h.window("openai", "nope"), None);
+    }
+}

@@ -2,6 +2,7 @@
 
 mod find;
 mod id;
+mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -12,7 +13,9 @@ use anyhow::{bail, Context, Result};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
-use crate::provider::Msg;
+use crate::provider::{Msg, Usage};
+
+pub use replay::History;
 
 /// How many random suffixes `create` tries before giving up.
 const ATTEMPTS: usize = 5;
@@ -21,6 +24,8 @@ pub struct Session {
     pub id: String,
     path: PathBuf,
     file: tokio::fs::File,
+    /// What the log held when it was opened; empty for a new session.
+    history: History,
 }
 
 fn dir() -> PathBuf {
@@ -73,7 +78,12 @@ impl Session {
             });
             file.write_all(format!("{meta}\n").as_bytes()).await?;
             file.flush().await?;
-            return Ok(Self { id, path, file });
+            return Ok(Self {
+                id,
+                path,
+                file,
+                history: History::default(),
+            });
         }
         bail!(
             "could not create a new session log in {}: {ATTEMPTS} random ids were all taken",
@@ -91,22 +101,14 @@ impl Session {
         find::latest_in(&dir(), cwd).await
     }
 
-    /// Open an existing log to append to, with the messages it holds.
+    /// Open an existing log to append to, with the messages it holds, compactions
+    /// applied. Counts and saved windows stay available through `history`.
     pub async fn resume(path: &Path) -> Result<(Self, Vec<Msg>)> {
         let raw = tokio::fs::read_to_string(path)
             .await
             .with_context(|| format!("reading session {}", path.display()))?;
-        let mut msgs = Vec::new();
-        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if v["type"] == "message" {
-                if let Ok(m) = serde_json::from_value::<Msg>(v["message"].clone()) {
-                    msgs.push(m);
-                }
-            }
-        }
+        let mut history = replay::parse(&raw);
+        let msgs = std::mem::take(&mut history.msgs);
         let file = tokio::fs::OpenOptions::new()
             .append(true)
             .open(path)
@@ -120,6 +122,7 @@ impl Session {
                 id,
                 path: path.to_path_buf(),
                 file,
+                history,
             },
             msgs,
         ))
@@ -129,8 +132,50 @@ impl Session {
         &self.path
     }
 
+    /// Counts and saved windows as of opening. `msgs` is empty: `resume` returned them.
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
     pub async fn append(&mut self, m: &Msg) -> Result<()> {
-        let line = serde_json::to_string(&json!({ "type": "message", "message": m }))?;
+        self.append_reply(m, None).await
+    }
+
+    /// A message, with the provider's count when there is one.
+    pub async fn append_reply(&mut self, m: &Msg, usage: Option<Usage>) -> Result<()> {
+        let mut line = json!({ "type": "message", "message": m });
+        if let Some(u) = usage {
+            line["usage"] = serde_json::to_value(u)?;
+        }
+        self.write(&line).await
+    }
+
+    /// The messages so far became `summary` plus the last `kept` of them.
+    pub async fn append_compaction(
+        &mut self,
+        summary: &str,
+        kept: usize,
+        before_tokens: Option<u64>,
+    ) -> Result<()> {
+        let mut line = json!({ "type": "compaction", "summary": summary, "kept": kept });
+        if let Some(n) = before_tokens {
+            line["before_tokens"] = n.into();
+        }
+        self.write(&line).await
+    }
+
+    /// The provider reported this context window for `provider`/`model`.
+    pub async fn append_window(&mut self, provider: &str, model: &str, tokens: u64) -> Result<()> {
+        let line = json!({
+            "type": "context_window",
+            "provider": provider,
+            "model": model,
+            "context_tokens": tokens,
+        });
+        self.write(&line).await
+    }
+
+    async fn write(&mut self, line: &serde_json::Value) -> Result<()> {
         self.file.write_all(format!("{line}\n").as_bytes()).await?;
         self.file.flush().await?;
         Ok(())

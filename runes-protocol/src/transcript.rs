@@ -45,21 +45,6 @@ impl Msg {
             tool_call_id: Some(call_id.into()),
         }
     }
-
-    /// Rough token estimate: 4 bytes per token. Good enough for a context guard.
-    pub fn approx_tokens(&self) -> usize {
-        let body = self.content.as_deref().unwrap_or("").len();
-        let calls = self
-            .tool_calls
-            .as_ref()
-            .map(|c| {
-                c.iter()
-                    .map(|c| c.function.name.len() + c.function.arguments.len())
-                    .sum::<usize>()
-            })
-            .unwrap_or(0);
-        (body + calls) / 4 + 4
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

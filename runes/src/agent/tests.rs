@@ -7,14 +7,17 @@ use tokio::net::TcpListener;
 
 use super::*;
 
+mod compaction;
 pub(crate) mod ext;
 
 // ------------------------------------------------------------ fake provider
 
-/// One SSE frame, sent after `delay_ms`.
+/// One SSE frame, sent after `delay_ms`. A `raw` frame is a whole HTTP response instead,
+/// sent alone.
 pub(crate) struct Frame {
     delay_ms: u64,
     data: String,
+    raw: bool,
 }
 
 pub(crate) fn text(s: &str) -> Frame {
@@ -31,6 +34,27 @@ fn frame(v: Value) -> Frame {
     Frame {
         delay_ms: 0,
         data: v.to_string(),
+        raw: false,
+    }
+}
+
+/// The provider's token count, as OpenAI sends it in the last chunk.
+pub(crate) fn usage(prompt: u64, completion: u64) -> Frame {
+    frame(json!({"choices": [], "usage": {
+        "prompt_tokens": prompt, "completion_tokens": completion,
+        "total_tokens": prompt + completion
+    }}))
+}
+
+/// A reply that is an HTTP error instead of a stream.
+pub(crate) fn http_error(status: u16, body: &str) -> Frame {
+    Frame {
+        delay_ms: 0,
+        data: format!(
+            "HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+        raw: true,
     }
 }
 
@@ -41,6 +65,15 @@ pub(crate) fn after(delay_ms: u64, f: Frame) -> Frame {
 /// Serves one scripted streaming reply per request, in order.
 /// Requests beyond the script get HTTP 500. Returns the base URL and every request body.
 pub(crate) async fn fake_provider(replies: Vec<Vec<Frame>>) -> (String, Arc<Mutex<Vec<Value>>>) {
+    fake_provider_with_models(replies, None).await
+}
+
+/// Like `fake_provider`, and answers `GET /models` with `models`, or 404 if `None`.
+/// Those requests don't use up the script and aren't in the returned bodies.
+pub(crate) async fn fake_provider_with_models(
+    replies: Vec<Vec<Frame>>,
+    models: Option<Value>,
+) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -50,10 +83,26 @@ pub(crate) async fn fake_provider(replies: Vec<Vec<Frame>>) -> (String, Arc<Mute
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
             let log = log.clone();
-            let reply = replies.lock().unwrap().next();
+            let replies = replies.clone();
+            let models = models.clone();
             tokio::spawn(async move {
-                let body = read_body(&mut sock).await;
+                let Some(body) = read_body(&mut sock).await else {
+                    let resp = match models {
+                        Some(m) => {
+                            let m = m.to_string();
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{m}", m.len())
+                        }
+                        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    };
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                };
                 log.lock().unwrap().push(body);
+                let reply = replies.lock().unwrap().next();
+                if let Some(raw) = reply.as_ref().and_then(|f| f.first()).filter(|f| f.raw) {
+                    let _ = sock.write_all(raw.data.as_bytes()).await;
+                    return;
+                }
                 let Some(frames) = reply else {
                     let _ = sock
                         .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nboom")
@@ -78,7 +127,8 @@ pub(crate) async fn fake_provider(replies: Vec<Vec<Frame>>) -> (String, Arc<Mute
     (url, seen)
 }
 
-async fn read_body(sock: &mut tokio::net::TcpStream) -> Value {
+/// The JSON body of a POST, or `None` for a GET.
+async fn read_body(sock: &mut tokio::net::TcpStream) -> Option<Value> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -86,6 +136,9 @@ async fn read_body(sock: &mut tokio::net::TcpStream) -> Value {
         buf.extend_from_slice(&chunk[..n]);
         let text = String::from_utf8_lossy(&buf);
         if let Some(end) = text.find("\r\n\r\n") {
+            if text.starts_with("GET ") {
+                return None;
+            }
             let len: usize = text[..end]
                 .lines()
                 .find_map(|l| {
@@ -95,7 +148,7 @@ async fn read_body(sock: &mut tokio::net::TcpStream) -> Value {
                 })
                 .unwrap_or(0);
             if buf.len() >= end + 4 + len {
-                return serde_json::from_slice(&buf[end + 4..end + 4 + len]).unwrap();
+                return Some(serde_json::from_slice(&buf[end + 4..end + 4 + len]).unwrap());
             }
         }
         if n == 0 {
@@ -119,6 +172,7 @@ async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>,
         base_url: url.into(),
         api_key: String::new(),
         model: "mock".into(),
+        no_stream_options: Default::default(),
     };
     let session = Session::create_in(&dir.join("sessions"), "mock", &dir)
         .await
@@ -346,6 +400,7 @@ async fn resumed_sessions_get_a_fresh_system_prompt_first() {
         base_url: url,
         api_key: String::new(),
         model: "mock".into(),
+        no_stream_options: Default::default(),
     };
     let session = Session::create_in(&dir.join("sessions"), "mock", &dir)
         .await

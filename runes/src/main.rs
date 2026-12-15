@@ -1,5 +1,6 @@
 mod agent;
 mod commands;
+mod compact;
 mod config;
 mod ext;
 mod provider;
@@ -77,6 +78,12 @@ async fn main() -> Result<()> {
         }
     };
 
+    let compaction = settings::load_compaction(
+        &runes_dir.join("config.json"),
+        compact::state::PROVIDER,
+        &cfg.model,
+    )
+    .map_err(|e| anyhow!(e))?;
     let warning = cfg.warning();
     let cwd = std::fs::canonicalize(&cwd).with_context(|| format!("cwd {}", cwd.display()))?;
 
@@ -121,7 +128,8 @@ async fn main() -> Result<()> {
     if let Some(w) = warning {
         host.emit(agent::Event::Error(w));
     }
-    let agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
+    let mut agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
+    agent.enable_compaction(compaction);
     let transcript = agent.transcript();
     let agent_task = tokio::spawn(agent::run(agent, command_rx));
 

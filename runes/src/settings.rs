@@ -1,17 +1,23 @@
-//! `~/.runes/config.json`: which extensions to start, and which UI.
+//! `~/.runes/config.json`: which extensions to start, which UI, and compaction settings.
 //!
-//! Only `extensions` and `ui` are read. Other keys, such as `mcp_servers`, are ignored for now.
+//! Only `extensions`, `ui`, `compaction`, and the `compaction` blocks under `providers` are
+//! read. Other keys, such as `mcp_servers`, are ignored for now.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
+
+use crate::compact;
 
 #[derive(Deserialize)]
 struct File {
     #[serde(default)]
     extensions: Vec<ExtConfig>,
     ui: Option<Vec<String>>,
+    compaction: Option<Value>,
+    providers: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -77,6 +83,24 @@ pub fn load_ui(path: &Path) -> Result<Option<Vec<String>>, String> {
         Some(cmd) => Ok(Some(expand_all(&cmd))),
         None => Ok(None),
     }
+}
+
+/// Compaction settings for `provider`/`model`. Defaults if the file is missing.
+pub fn load_compaction(
+    path: &Path,
+    provider: &str,
+    model: &str,
+) -> Result<compact::Settings, String> {
+    let Some(file) = read(path)? else {
+        return Ok(compact::Settings::default());
+    };
+    compact::settings::resolve(
+        file.compaction.as_ref(),
+        file.providers.as_ref(),
+        provider,
+        model,
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Expand a leading `~` in each argument.
