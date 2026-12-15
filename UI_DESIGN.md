@@ -172,7 +172,7 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `hello` | `session_id`, `session_path`, `model`, `cwd`, `protocol`, `commands`, `tools` | first message after connecting; `commands` lists the extensions' `/commands` and `tools` every tool the model can call, both as `{name, description, from}`; a tool's `from` is `"runes"` for built-ins |
+| `hello` | `session_id`, `session_path`, `model`, `cwd`, `protocol`, `commands`, `tools` | first message after connecting; `commands` lists every `/command` (runes' own first, then the extensions') and `tools` every tool the model can call, both as `{name, description, from}` with `from` `"runes"` for built-ins; runes' commands may add `args`, a usage hint such as `"[focus]"` |
 | `snapshot` | `messages`, `running` | conversation so far; `running` is the in-progress turn or `null` |
 | `turn_start` | `prompt` | a turn started |
 | `text` | `text` | the next piece of the reply |
@@ -199,14 +199,17 @@ Sent as `{"jsonrpc":"2.0","method":"event","params":{"type": ..., "ts": ..., ...
 | Method | Params | Result |
 |---|---|---|
 | `prompt` | `{"text": "..."}` | `{}` once accepted; an error if a turn or command is already running |
-| `command` | `{"name": "deploy", "args": "staging"}` | `{"text": "..."}` to show, or `{}`; if the extension asked for a turn, `turn_start` follows, always after this reply. An error if busy or unknown |
+| `command` | `{"name": "deploy", "args": "staging"}` | Runs any command from `hello.commands`, runes' or an extension's. `{"text": "..."}` to show, or `{}`; if the extension asked for a turn, `turn_start` follows, always after this reply. An error if busy or unknown. For runes' own, it does what that name's method below does; `compact`'s `args` become its `focus` |
 | `cancel` | `{}` | `{}`; stops the running turn (it ends with `turn_end` / `cancelled`) or command |
 | `clear` | `{}` | `{}`; an error while a turn or command is running |
 | `compact` | `{}` or `{"focus": "..."}` | `{}` once the older conversation is summarised; an error if busy, cancelled, failed, or there is nothing to compact. Since 0.4; see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md#uis) |
+
+`clear`, `compact`, and `quit` can be sent directly, or as `command` with that `name`: one way to
+send every `/command` is enough for a UI.
 | `quit` | `{}` | `{}`; runes cancels, writes the log, and exits |
 
 `prompt`, `cancel`, and `clear` match the engine's existing commands; `command` and `quit` are new.
-`command` runs an extension's `/command`; see
+For extensions' `/commands`, see
 [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md#commands-and-tools-added-by-extensions).
 
 ### Slash commands in a UI
@@ -215,9 +218,9 @@ When the user types `/name args`, the UI looks for `name` in this order:
 
 1. **Its own commands**, like `/tree` or `/help`. These only change the display, so the engine never
    sees them.
-2. **Engine commands**: `/clear` sends `clear`, `/quit` sends `quit`.
-3. **Extension commands** from the `commands` list in `hello`: sends `command`.
-4. **Not found**: the UI says so.
+2. **Commands from `hello`**, runes' (`/clear`, `/compact`, `/quit`) and the extensions': sends
+   `command` with `name` and the rest of the line as `args`.
+3. **Not found**: the UI says so.
 
 The UI's own commands win a name clash. A UI should warn when an extension command is hidden by one
 of its own.

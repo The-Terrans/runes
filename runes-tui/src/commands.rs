@@ -1,5 +1,8 @@
 //! Slash commands and help text. runes-tui routes `/name` itself: its own
 //! commands first, then runes' (`/clear`, `/compact`, `/quit`), then extensions' from `hello`.
+//! runes' and extensions' are all sent with `command`.
+
+use runes_protocol::ui::CommandInfo;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Slash {
@@ -45,13 +48,28 @@ pub fn args(line: &str) -> &str {
         .unwrap_or("")
 }
 
-/// `HELP` plus the commands extensions added, as `(name, description)`.
-pub fn help(extra: &[(String, String)]) -> String {
+/// `HELP` plus the commands from `hello`: runes' own, then the extensions'.
+pub fn help(commands: &[CommandInfo]) -> String {
     let mut out = HELP.to_string();
-    if !extra.is_empty() {
-        out.push_str("\nextension commands:");
-        for (name, desc) in extra {
-            out.push_str(&format!("\n  /{name}  {desc}"));
+    let (own, added): (Vec<_>, Vec<_>) = commands.iter().partition(|c| c.from == "runes");
+    if !own.is_empty() {
+        out.push_str("\n\nrunes commands:");
+        let usage: Vec<String> = own
+            .iter()
+            .map(|c| match &c.args {
+                Some(a) => format!("/{} {a}", c.name),
+                None => format!("/{}", c.name),
+            })
+            .collect();
+        let width = usage.iter().map(|u| u.chars().count()).max().unwrap_or(0);
+        for (u, c) in usage.iter().zip(&own) {
+            out.push_str(&format!("\n  {u:width$}   {}", c.description));
+        }
+    }
+    if !added.is_empty() {
+        out.push_str("\n\nextension commands:");
+        for c in added {
+            out.push_str(&format!("\n  /{}  {} ({})", c.name, c.description, c.from));
         }
     }
     out
@@ -64,9 +82,7 @@ runes starts it: run `runes --ui runes-tui`, or set { \"ui\": [\"runes-tui\"] } 
 
 commands:
   /help  /tools  /session    shown here, by runes-tui
-  /clear  /quit              sent to runes
-  /compact [focus]           summarise the older conversation now (sent to runes)
-  /<name> [args]             an extension's command
+  /<name> [args]             a command from runes or an extension; /help lists them
 
 keys:
   Enter          send
@@ -99,6 +115,28 @@ mod tests {
         assert_eq!(parse("/tmp/x is broken"), None);
         assert_eq!(parse("fix /help"), None);
         assert_eq!(parse("/"), None);
+    }
+
+    #[test]
+    fn help_lists_runes_commands_then_extension_commands_from_hello() {
+        let cmd = |name: &str, desc: &str, from: &str, args: Option<&str>| CommandInfo {
+            name: name.into(),
+            description: desc.into(),
+            from: from.into(),
+            args: args.map(String::from),
+        };
+        let text = help(&[
+            cmd("clear", "Start over", "runes", None),
+            cmd("compact", "Summarise now", "runes", Some("[focus]")),
+            cmd("deploy", "Deploy to staging", "ops", None),
+        ]);
+        let tail = text.split_once("runes commands:").unwrap().1;
+        assert_eq!(
+            tail,
+            "\n  /clear             Start over\n  /compact [focus]   Summarise now\n\n\
+             extension commands:\n  /deploy  Deploy to staging (ops)"
+        );
+        assert!(!help(&[]).contains("runes commands:"));
     }
 
     #[test]

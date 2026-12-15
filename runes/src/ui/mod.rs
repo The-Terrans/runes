@@ -26,6 +26,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::agent::{Command, Event, Outcome, RunReply, UiReply, UiRequest};
+use crate::commands;
 use crate::ext::{now_ms, Host};
 pub use launch::{launch, Launched};
 use mirror::Mirror;
@@ -82,7 +83,7 @@ where
         model: engine.model.clone(),
         cwd: engine.cwd.to_string_lossy().into(),
         protocol: PROTOCOL,
-        commands: engine.host.command_list(),
+        commands: command_list(&engine.host),
         tools: engine.host.tool_list(),
     }));
     let messages = engine.transcript.lock().unwrap().clone();
@@ -236,6 +237,7 @@ impl Server {
 
     /// A command from the UI. Notifications (no `id`) run the same but get no reply.
     async fn on_request(&mut self, id: Option<Value>, m: &str, params: Value) -> Flow {
+        let (m, params) = engine_command(m, params);
         let result = match m {
             method::PROMPT => self.prompt(params).await,
             method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
@@ -407,6 +409,37 @@ impl Server {
         {
             let _ = writeln!(f, "[{}] ui: {msg}", now_ms());
         }
+    }
+}
+
+/// Every `/command` for `hello`: runes' own, then the extensions'.
+fn command_list(host: &Host) -> Vec<wire::CommandInfo> {
+    let own = commands::ENGINE
+        .iter()
+        .map(|(name, args, description)| wire::CommandInfo {
+            name: name.to_string(),
+            description: description.to_string(),
+            from: "runes".into(),
+            args: (!args.is_empty()).then(|| args.to_string()),
+        });
+    own.chain(host.command_list()).collect()
+}
+
+/// `command` with one of runes' own names runs like that name's method, so a UI can send
+/// every `/command` the same way. `/compact`'s args become its focus.
+fn engine_command(m: &str, params: Value) -> (&str, Value) {
+    if m != method::COMMAND {
+        return (m, params);
+    }
+    let Ok(p) = serde_json::from_value::<CommandParams>(params.clone()) else {
+        return (m, params);
+    };
+    match p.name.as_str() {
+        "clear" => (method::CLEAR, json!({})),
+        "quit" => (method::QUIT, json!({})),
+        "compact" if p.args.trim().is_empty() => (method::COMPACT, json!({})),
+        "compact" => (method::COMPACT, json!({ "focus": p.args.trim() })),
+        _ => (m, params),
     }
 }
 

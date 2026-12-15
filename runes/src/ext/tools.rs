@@ -80,6 +80,7 @@ impl Host {
                         name: n.clone(),
                         description: d.clone(),
                         from: self.exts[*i].name.clone(),
+                        args: None,
                     })
                     .collect()
             })

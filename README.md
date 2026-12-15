@@ -139,7 +139,7 @@ Without a known window there is no automatic compaction, and runes says so once.
 ## Test
 
 ```sh
-cargo test                                   # 139 tests: engine, UI server, CLI, protocol, TUI (needs python3)
+cargo test                                   # 140 tests: engine, UI server, CLI, protocol, TUI (needs python3)
 cargo build
 python3 scripts/mock_provider.py &           # fake OpenAI server on :8799
 RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes --ui ./target/debug/runes-tui

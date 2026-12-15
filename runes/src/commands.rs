@@ -6,6 +6,18 @@ pub const BUILTIN: &[&str] = &[
     "quit", "q", "exit", "help", "tools", "session", "clear", "compact",
 ];
 
+/// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.
+/// A UI runs them with `command`, like an extension's.
+pub const ENGINE: &[(&str, &str, &str)] = &[
+    (
+        "clear",
+        "",
+        "Drop the conversation and start over; the session log keeps it",
+    ),
+    ("compact", "[focus]", "Summarise the older conversation now"),
+    ("quit", "", "Stop the turn, write the log, and exit"),
+];
+
 /// A valid command name: letters, digits, and `-`.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')

@@ -276,8 +276,10 @@ The UI protocol keeps the same message shapes:
 - **New command** `compact`, params `{}` or `{"focus": "..."}`, replies `{}` once done. It is an
   error while a turn or command is running, like `clear`. `cancel` stops it.
 - `compact` joins the reserved command names, so an extension can't register `/compact`.
-- runes-tui: `/compact [focus]` sends `compact`, shows the busy state until the reply, and lists
-  it in `/help`.
+- `hello.commands` lists `compact` with `from: "runes"`, and `command` with `name: "compact"` runs
+  it, its `args` becoming the focus (see [UI_DESIGN.md](UI_DESIGN.md#commands-ui--runes)).
+- runes-tui: `/compact [focus]` sends it as `command`, shows the busy state until the reply, and
+  lists it in `/help` from `hello`.
 
 Extensions get the same `notice` broadcasts as UIs. No hook changes.
 

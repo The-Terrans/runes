@@ -165,14 +165,9 @@ impl Loop {
             Action::Quit => self.quit(app),
             Action::Slash(cmd) => match cmd {
                 Slash::Quit => self.quit(app),
-                Slash::Help => {
-                    let extra: Vec<(String, String)> = app
-                        .commands
-                        .iter()
-                        .map(|c| (c.name.clone(), format!("{} ({})", c.description, c.from)))
-                        .collect();
-                    app.entries.push(Entry::Notice(commands::help(&extra)));
-                }
+                Slash::Help => app
+                    .entries
+                    .push(Entry::Notice(commands::help(&app.commands))),
                 Slash::Tools => {
                     let list = app
                         .hello
@@ -198,7 +193,7 @@ impl Loop {
                         )));
                     }
                 }
-                Slash::Clear => self.send(method::CLEAR, json!({}), Sent::Clear),
+                Slash::Clear => self.send(method::COMMAND, json!({ "name": "clear" }), Sent::Clear),
                 Slash::Compact(focus) => {
                     let line = if focus.is_empty() {
                         "/compact".to_string()
@@ -207,12 +202,11 @@ impl Loop {
                     };
                     // Busy until the reply; Esc cancels it like a turn.
                     app.start_turn(line);
-                    let params = if focus.is_empty() {
-                        json!({})
-                    } else {
-                        json!({ "focus": focus })
-                    };
-                    self.send(method::COMPACT, params, Sent::Command);
+                    self.send(
+                        method::COMMAND,
+                        json!({ "name": "compact", "args": focus }),
+                        Sent::Command,
+                    );
                 }
                 Slash::Unknown(name) => app.entries.push(Entry::Notice(format!(
                     "unknown command /{name} · /help lists commands"
@@ -224,7 +218,7 @@ impl Loop {
     /// Ask runes to stop the turn and exit; leave once it hangs up or the grace runs out.
     fn quit(&mut self, app: &mut App) {
         if self.quit_by.is_none() {
-            self.send(method::QUIT, json!({}), Sent::Other);
+            self.send(method::COMMAND, json!({ "name": "quit" }), Sent::Other);
             app.flash = Some("quitting…".into());
             self.quit_by = Some(Instant::now() + QUIT_GRACE);
         }

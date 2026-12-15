@@ -197,7 +197,14 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
     assert_eq!(h["protocol"], 1);
     assert_eq!(h["model"], "mock");
     assert!(h["session_path"].as_str().unwrap().ends_with(".jsonl"));
-    assert_eq!(h["commands"], json!([]));
+    assert_eq!(
+        h["commands"],
+        json!([
+            {"name": "clear", "description": "Drop the conversation and start over; the session log keeps it", "from": "runes"},
+            {"name": "compact", "description": "Summarise the older conversation now", "from": "runes", "args": "[focus]"},
+            {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
+        ])
+    );
     let tools: Vec<_> = h["tools"]
         .as_array()
         .unwrap()
@@ -379,10 +386,14 @@ async fn commands_are_listed_in_hello_and_reply_then_start_a_turn() {
     let (url, seen) = fake_provider(vec![vec![text("deployed")]]).await;
     let mut ui = connect(&url, "command", vec![], &[("ops", OPS)], 64 * 1024).await;
     let hello = ui.recv().await;
+    let commands = hello["params"]["commands"].as_array().unwrap();
+    assert_eq!(commands[0]["from"], "runes", "runes' own come first");
     assert_eq!(
-        hello["params"]["commands"],
-        json!([{"name": "deploy", "description": "Deploy", "from": "ops"},
-                                                    {"name": "status", "description": "Status", "from": "ops"}])
+        commands[3..],
+        [
+            json!({"name": "deploy", "description": "Deploy", "from": "ops"}),
+            json!({"name": "status", "description": "Status", "from": "ops"})
+        ]
     );
     ui.until(|v| kind(v) == "snapshot").await;
 
@@ -449,7 +460,13 @@ async fn compact_summarises_now_replies_empty_and_the_next_turn_sees_the_summary
     let mut ui = connect(&url, "compact", history, &[], 64 * 1024).await;
     ui.until(|v| kind(v) == "snapshot").await;
 
-    let (reply, events) = ui.ask("compact", json!({"focus": "keep the plan"})).await;
+    // Sent like any /command: args become the focus.
+    let (reply, events) = ui
+        .ask(
+            "command",
+            json!({"name": "compact", "args": " keep the plan "}),
+        )
+        .await;
     assert_eq!(reply["result"], json!({}), "{reply}");
     // The notice may come just before or just after the reply.
     let mut notices: Vec<String> = events
@@ -479,9 +496,16 @@ async fn compact_summarises_now_replies_empty_and_the_next_turn_sees_the_summary
     assert!(next[1].ends_with("the summary"));
     assert_eq!(next[2..], ["u2", "a2", "u3"]);
 
-    // Busy: a running turn refuses /compact.
+    // Busy: a running turn refuses /compact, by either name.
     ui.ask("prompt", json!({"text": "u4"})).await;
     let (reply, _) = ui.ask("compact", json!({})).await;
     assert_eq!(reply["error"]["code"], code::FAILED);
+    let (reply, _) = ui.ask("command", json!({"name": "clear"})).await;
+    assert_eq!(reply["error"]["code"], code::FAILED);
+
+    // quit through `command` replies, then ends the connection.
+    let (reply, _) = ui.ask("command", json!({"name": "quit"})).await;
+    assert_eq!(reply["result"], json!({}));
+    ui.server_ends(Duration::from_secs(3)).await;
     ui.finish().await;
 }

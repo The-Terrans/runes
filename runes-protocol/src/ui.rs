@@ -75,7 +75,8 @@ pub struct Hello {
     pub model: String,
     pub cwd: String,
     pub protocol: u32,
-    /// Extensions' `/commands`.
+    /// Every `/command` a UI can send with `command`: runes' own first (`from: "runes"`),
+    /// then the extensions'.
     pub commands: Vec<CommandInfo>,
     /// Every tool the model can call. `from` is "runes" for built-ins.
     pub tools: Vec<ToolInfo>,
@@ -85,8 +86,11 @@ pub struct Hello {
 pub struct CommandInfo {
     pub name: String,
     pub description: String,
-    /// The extension that added it.
+    /// `"runes"`, or the extension that added it.
     pub from: String,
+    /// A usage hint for what follows the name, e.g. `[focus]`. Only runes' own set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -253,6 +257,7 @@ mod tests {
                     name: "deploy".into(),
                     description: "Deploy".into(),
                     from: "ops".into(),
+                    args: None,
                 }],
                 tools: vec![ToolInfo {
                     name: "read".into(),
