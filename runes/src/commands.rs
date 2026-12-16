@@ -43,13 +43,12 @@ options:
 
 env:
   RUNES_MODEL         provider/model for new sessions; wins over config.json's \"model\"
-  RUNES_BASE_URL      base url for openai (default https://api.openai.com/v1)
   RUNES_API_KEY       key for openai (falls back to OPENAI_API_KEY)
   ANTHROPIC_API_KEY   key for anthropic
   GEMINI_API_KEY      key for gemini
 
-Other base urls go in ~/.runes/config.json:
-  { \"providers\": { \"anthropic\": { \"base_url\": \"http://127.0.0.1:8799\" } } }
+Base urls (a local server, a proxy) go in ~/.runes/config.json:
+  { \"providers\": { \"openai\": { \"base_url\": \"http://localhost:11434/v1\" } } }
 
 Keys can also go in ~/.runes/auth.json (chmod 600):
   { \"anthropic\": { \"api_key\": \"sk-ant-...\" } }";

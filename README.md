@@ -32,18 +32,25 @@ runes needs to know its UI. Once, in `~/.runes/config.json`:
 
 or per run: `runes --ui runes-tui`. Without either, runes prints that hint and exits.
 
-Point it at any OpenAI-compatible endpoint:
+Pick a model as `provider/model`, with that provider's key in the environment or in
+`~/.runes/auth.json` (`chmod 600`):
 
 ```sh
-export RUNES_BASE_URL=https://api.openai.com/v1   # or ollama, openrouter, llama.cpp, ...
-export RUNES_API_KEY=sk-...
-export RUNES_MODEL=gpt-4o-mini
-runes
+export ANTHROPIC_API_KEY=sk-ant-...   # or OPENAI_API_KEY, GEMINI_API_KEY
+runes -m anthropic/claude-sonnet-5-5
+```
+
+Any OpenAI-compatible server (Ollama, OpenRouter, llama.cpp, ...) goes in `~/.runes/config.json`,
+as `openai`'s `base_url` or as a provider of its own
+(see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md)):
+
+```json
+{ "providers": { "ollama": { "kind": "openai", "base_url": "http://localhost:11434/v1" } } }
 ```
 
 | Flag | Meaning |
 |---|---|
-| `-m, --model <name>` | model id |
+| `-m, --model <name>` | `provider/model`, e.g. `gemini/gemini-3-pro`; a bare name means `openai/<name>` |
 | `-r, --resume <id>` | resume a session by its id or any unique part of it (e.g. `a7f3c1`) |
 | `-c, --continue` | resume the newest session started in this directory |
 | `-C, --cwd <path>` | working directory for tools |
@@ -142,8 +149,9 @@ Without a known window there is no automatic compaction, and runes says so once.
 ```sh
 cargo test                                   # 140 tests: engine, UI server, CLI, protocol, TUI (needs python3)
 cargo build
-python3 scripts/mock_provider.py &           # fake OpenAI server on :8799
-RUNES_BASE_URL=http://127.0.0.1:8799/v1 RUNES_API_KEY= ./target/debug/runes --ui ./target/debug/runes-tui
+python3 scripts/mock_provider.py &           # fake OpenAI, Anthropic and Gemini on :8799
+# with "providers": {"openai": {"base_url": "http://127.0.0.1:8799/v1"}} in ~/.runes/config.json:
+./target/debug/runes -m openai/mock --ui ./target/debug/runes-tui
 ```
 
 With the mock running, any prompt triggers a `read Cargo.toml` tool call, a prompt containing

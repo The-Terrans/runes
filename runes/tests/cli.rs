@@ -15,7 +15,19 @@ impl Home {
         let dir = std::env::temp_dir().join(format!("runes-cli-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
-        Home(dir)
+        let home = Home(dir);
+        home.config(json!({}));
+        home
+    }
+
+    /// Write `~/.runes/config.json`. Unless `v` sets its own providers, `openai` points
+    /// at a closed local port, so no test ever reaches the real API.
+    fn config(&self, mut v: Value) {
+        if v.get("providers").is_none() {
+            v["providers"] = json!({"openai": {"base_url": "http://127.0.0.1:9/v1"}});
+        }
+        std::fs::create_dir_all(self.0.join(".runes")).unwrap();
+        std::fs::write(self.0.join(".runes/config.json"), v.to_string()).unwrap();
     }
 
     fn runes(&self, args: &[&str]) -> Command {
@@ -23,7 +35,7 @@ impl Home {
         cmd.args(args)
             .current_dir(self.0.join("work"))
             .env("HOME", &self.0)
-            .env("RUNES_BASE_URL", "http://127.0.0.1:9/v1")
+            .env_remove("RUNES_BASE_URL")
             .env("RUNES_API_KEY", "")
             .env_remove("RUNES_MODEL")
             .stdin(Stdio::piped())
@@ -172,12 +184,7 @@ fn it_starts_the_ui_and_ends_when_the_ui_quits() {
 fn the_configured_ui_is_used_and_tilde_is_expanded() {
     let home = Home::new("config-ui");
     script(&home, "ui.py", FAKE_UI);
-    std::fs::create_dir_all(home.0.join(".runes")).unwrap();
-    std::fs::write(
-        home.0.join(".runes/config.json"),
-        r#"{"ui": ["python3", "~/ui.py"]}"#,
-    )
-    .unwrap();
+    home.config(json!({"ui": ["python3", "~/ui.py"]}));
     let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(10));
     assert!(
         out.status.success(),
@@ -241,11 +248,10 @@ fn the_second_start_reads_the_model_cache_instead_of_the_network() {
     let home = Home::new("model-cache");
     let (url, hits) = models_api(r#"{"data": [{"id": "mock", "context_length": 1000}]}"#);
     let cache = home.0.join(".runes/cache/models.json");
+    home.config(json!({"providers": {"openai": {"base_url": url}}}));
 
     // First start: no entry, so runes asks in the background and saves the answer.
-    let mut first = home.runes(&["--rpc", "-m", "openai/mock"]);
-    first.env("RUNES_BASE_URL", &url);
-    let mut child = first.spawn().unwrap();
+    let mut child = home.runes(&["--rpc", "-m", "openai/mock"]).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !std::fs::read_to_string(&cache).is_ok_and(|c| c.contains("\"context_tokens\": 1000")) {
         assert!(Instant::now() < deadline, "cache never written");
@@ -258,9 +264,7 @@ fn the_second_start_reads_the_model_cache_instead_of_the_network() {
     assert_eq!(saved["openai/mock"]["source"], "api");
 
     // Second start: the entry is fresh, so no request at all.
-    let mut second = home.runes(&["--rpc", "-m", "openai/mock"]);
-    second.env("RUNES_BASE_URL", &url);
-    let mut child = second.spawn().unwrap();
+    let mut child = home.runes(&["--rpc", "-m", "openai/mock"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     let _ = child.kill();
     let _ = child.wait();
