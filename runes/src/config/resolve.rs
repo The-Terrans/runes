@@ -125,10 +125,7 @@ pub fn resolve(
     // Gone in 0.5. Ignoring it would quietly send requests meant for a local server to
     // OpenAI instead.
     if env.get("RUNES_BASE_URL").is_some() {
-        return Err(format!(
-            "RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: \
-             {{\"providers\": {{\"openai\": {{\"base_url\": \"...\"}}}}}}, then unset it"
-        ));
+        return Err(r#"RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: {"providers": {"openai": {"base_url": "..."}}}, then unset it"#.into());
     }
     let (customs, overrides) = entries(providers)?;
     let (name, model) = split(spec)?;
