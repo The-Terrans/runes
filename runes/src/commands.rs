@@ -43,7 +43,7 @@ options:
 
 env:
   RUNES_MODEL         provider/model for new sessions; wins over config.json's \"model\"
-  RUNES_API_KEY       key for openai (falls back to OPENAI_API_KEY)
+  OPENAI_API_KEY      key for openai
   ANTHROPIC_API_KEY   key for anthropic
   GEMINI_API_KEY      key for gemini
 
