@@ -47,7 +47,7 @@ Writing these down so they stop eating weekends:
 ## Principles
 
 1. **runes is a pure engine with no built-in UI.** It broadcasts what happens and takes commands.
-   Every UI is a separate program, including the terminal UI `runes-tui`. See [UI_DESIGN.md](UI_DESIGN.md).
+   Every UI is a separate program, including the terminal UI `runes-tui`. See [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md).
 2. **Never wait on frequent events.** Each streamed word is broadcast to UIs and extensions without
    waiting for a reply. Each receiver gets its own queue, so a slow one can't stall the engine.
 3. **Extensions are subprocesses over stdio JSON-RPC.** Same transport as MCP, so one client covers
@@ -83,13 +83,13 @@ One rule decides where a feature goes:
 | desktop notification when a turn ends | extension (a side effect, not drawing) |
 
 A UI is not an extension: they connect differently and do different jobs. See
-[EXTENSION_DESIGN.md](EXTENSION_DESIGN.md) and [UI_DESIGN.md](UI_DESIGN.md).
+[docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md) and [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md).
 
 ## Events
 
 What runes reports while it works, and what it accepts. All of it is built.
 
-### For UIs (0.3, [UI_DESIGN.md](UI_DESIGN.md), types in `runes-protocol`)
+### For UIs (0.3, [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md), types in `runes-protocol`)
 
 | Event | Waits for an answer? | Data | When |
 |---|---|---|---|
@@ -118,7 +118,7 @@ which is what lets one UI replace another.
 | `ui/select` | yes, up to 60 s | a list to pick from | the choice, or `null` |
 | `ui/notify` | no | a short message | none |
 
-### For extensions (0.2, [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
+### For extensions (0.2, [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md))
 
 | Event | Waits for an answer? | Extension can |
 |---|---|---|
@@ -138,7 +138,7 @@ which is what lets one UI replace another.
   exists, and the file is removed as soon as the UI connects.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
 - Where a build chose something its design left open, see "Implementation notes" in
-  [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md) and [UI_DESIGN.md](UI_DESIGN.md).
+  [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md) and [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md).
 
 ## Milestones
 
@@ -146,17 +146,17 @@ which is what lets one UI replace another.
       resume, plain REPL
 - [x] **0.1** — ratatui TUI over the same events; `Esc` cancels a turn; scrollback
 - [x] **0.2** — extension host: stdio JSON-RPC, 7 hooks, timeouts and cancel, crash isolation
-      (see [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md))
+      (see [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md))
 - [x] **0.3** — pure engine: UI protocol and `runes --rpc`; the TUI moves out into `runes-tui`;
-      plain mode removed (see [UI_DESIGN.md](UI_DESIGN.md))
+      plain mode removed (see [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md))
 - [x] **0.4** — compaction when the transcript passes a token budget
-      (see [COMPACTION_DESIGN.md](COMPACTION_DESIGN.md))
+      (see [docs/0.4-COMPACTION_DESIGN.md](docs/0.4-COMPACTION_DESIGN.md))
 - [ ] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
       (env var or `~/.runes/auth.json`), models picked as `provider/model`
-      (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md))
+      (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
 - [ ] **0.6** — subscription login (Claude or ChatGPT subscription through the browser) and
       provider extensions (an extension registers a provider in `initialize`)
-      (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md#planned-for-06))
+      (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md#planned-for-06))
 - [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
 - [ ] **0.8** — multiple clients: several UIs on one session (first answer to a `ui/*` request

@@ -1,5 +1,5 @@
 //! Compaction: when the conversation nears the model's context window, summarise the older
-//! part and keep the newest messages word for word. See COMPACTION_DESIGN.md.
+//! part and keep the newest messages word for word. See docs/0.4-COMPACTION_DESIGN.md.
 //!
 //! This module holds the pure parts: where to cut, what to ask the model, and what the
 //! summary looks like. The agent runs the request and rewrites its history.

@@ -1,6 +1,6 @@
 //! The UI protocol server. Speaks JSON-RPC lines to one UI, over a socket or over
 //! stdin/stdout (`--rpc`), and translates between it and the engine's channels.
-//! See UI_DESIGN.md.
+//! See docs/0.3-UI_DESIGN.md.
 
 mod launch;
 mod mirror;

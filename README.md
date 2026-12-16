@@ -58,7 +58,7 @@ In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/comp
 
 Any program can be the UI: set `"ui"` to it, and it gets the terminal plus a socket path in
 `RUNES_SOCKET`. Or start `runes --rpc` from your program and talk on its stdin/stdout. The protocol
-is in [UI_DESIGN.md](UI_DESIGN.md); Rust types for it are in `runes-protocol`.
+is in [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md); Rust types for it are in `runes-protocol`.
 
 ### Extensions
 
@@ -80,7 +80,7 @@ An extension is any program that speaks newline-delimited JSON-RPC on stdin/stdo
 Extensions can block or rewrite tool calls, replace tool output, add instructions to a turn, add
 tools and `/commands`, and ask you yes/no or pick-one questions (`y`/`n`, `↑`/`↓` + `Enter`, `Esc`).
 Their stderr goes to `~/.runes/logs/<name>.log`. One that crashes, hangs, or stops reading is
-disabled with one warning line, and the turn carries on. Protocol: [EXTENSION_DESIGN.md](EXTENSION_DESIGN.md).
+disabled with one warning line, and the turn carries on. Protocol: [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md).
 
 ### Compaction
 
@@ -99,7 +99,7 @@ the window, or change when it happens, in `~/.runes/config.json`:
 ```
 
 Without a known window there is no automatic compaction, and runes says so once. Details:
-[COMPACTION_DESIGN.md](COMPACTION_DESIGN.md).
+[docs/0.4-COMPACTION_DESIGN.md](docs/0.4-COMPACTION_DESIGN.md).
 
 ### Keys
 
@@ -178,5 +178,5 @@ to the one UI over the socket, and to extensions, each from its own queue.
 ## Next
 
 1. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
-   see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md)
+   see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md)
 2. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching

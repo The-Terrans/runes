@@ -1,5 +1,5 @@
 //! Message types shared by the runes engine and its UIs. Types and JSON framing
-//! only: no I/O, no async runtime. See UI_DESIGN.md for the protocol.
+//! only: no I/O, no async runtime. See docs/0.3-UI_DESIGN.md for the protocol.
 
 pub mod rpc;
 mod transcript;
