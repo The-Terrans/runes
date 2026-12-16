@@ -48,6 +48,8 @@ env:
   ANTHROPIC_API_KEY   key for anthropic
   ANTHROPIC_BASE_URL  base url for anthropic (default https://api.anthropic.com)
   GEMINI_API_KEY      key for gemini
+  GEMINI_BASE_URL     base url for gemini
+                      (default https://generativelanguage.googleapis.com/v1beta)
 
 Keys can also go in ~/.runes/auth.json (chmod 600):
   { \"anthropic\": { \"api_key\": \"sk-ant-...\" } }";
