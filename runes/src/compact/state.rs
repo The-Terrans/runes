@@ -1,18 +1,17 @@
 //! What the agent knows about sizes: the provider's counts and the model's context window.
 
-use tokio::task::JoinHandle;
-
-use super::{fmt_tokens, window, Settings};
-use crate::config::{Config, Kind};
+use super::{fmt_tokens, Settings};
+use crate::config::Config;
+use crate::models::Known;
 use crate::provider::Usage;
 use crate::session::{History, Session};
 
 enum Window {
     Known(u64),
-    /// The models-API lookup, started with the run. `saved` is the log's value for
-    /// this provider and model, used if the lookup finds nothing.
+    /// Not asked yet: the model cache or models API (`known`), then `saved`, the log's
+    /// value for this provider and model.
     Pending {
-        task: JoinHandle<Option<u64>>,
+        known: Known,
         saved: Option<u64>,
     },
     /// Unknown, or unusable: automatic compaction is off for this run.
@@ -53,22 +52,10 @@ impl State {
         self.window = match settings.context_tokens {
             _ if !settings.enabled => Window::Off,
             Some(n) => Window::Known(n),
-            None => {
-                let (url, key, model) =
-                    (cfg.base_url.clone(), cfg.api_key.clone(), cfg.model.clone());
-                // Only the OpenAI-style models API is known so far.
-                let openai = cfg.kind == Kind::OpenAi;
-                Window::Pending {
-                    task: tokio::spawn(async move {
-                        if openai {
-                            window::lookup(&url, &key, &model).await
-                        } else {
-                            None
-                        }
-                    }),
-                    saved: history.window(&cfg.provider, &cfg.model),
-                }
-            }
+            None => Window::Pending {
+                known: cfg.models.clone(),
+                saved: history.window(&cfg.provider, &cfg.model),
+            },
         };
         self.settings = settings;
     }
@@ -80,9 +67,9 @@ impl State {
         session: &mut Session,
         notice: &mut (dyn FnMut(String) + Send),
     ) -> Option<u64> {
-        if let Window::Pending { task, saved } = &mut self.window {
+        if let Window::Pending { known, saved } = &self.window {
             let saved = *saved;
-            let found = task.await.ok().flatten();
+            let found = known.get().await.context_tokens;
             self.window = match found.or(saved) {
                 Some(n) => match self.settings.check_window(n) {
                     Some(problem) => {

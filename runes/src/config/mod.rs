@@ -3,7 +3,10 @@
 mod auth;
 mod resolve;
 
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+
+use crate::models::{cache::Slot, Known};
 
 pub use resolve::{resolve, Env, DEFAULT_MODEL};
 
@@ -26,6 +29,8 @@ pub struct Config {
     pub model: String,
     /// Set once the server rejects `stream_options`; then it is never sent again.
     pub no_stream_options: AtomicBool,
+    /// The model's limits and thinking support, looked up on first use.
+    pub models: Known,
 }
 
 /// Which model to use, first found wins: `-m`, the resumed session's own, `RUNES_MODEL`,
@@ -67,7 +72,23 @@ impl Config {
             api_key: api_key.into(),
             model: model.into(),
             no_stream_options: AtomicBool::new(false),
+            models: Known::lookup(Kind::OpenAi, base_url, api_key, model, None),
         }
+    }
+
+    /// Look the model up through the cache file at `path`, keyed by `provider/model`.
+    pub fn cache_models_in(&mut self, path: PathBuf) {
+        let slot = Slot {
+            path,
+            key: self.spec(),
+        };
+        self.models = Known::lookup(
+            self.kind,
+            &self.base_url,
+            &self.api_key,
+            &self.model,
+            Some(slot),
+        );
     }
 
     /// `provider/model`, as the session log, UIs, and extensions see it.

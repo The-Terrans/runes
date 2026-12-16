@@ -3,6 +3,7 @@ mod commands;
 mod compact;
 mod config;
 mod ext;
+mod models;
 mod provider;
 mod queue;
 mod session;
@@ -103,8 +104,12 @@ async fn main() -> Result<()> {
         std::env::var("RUNES_MODEL").ok(),
         config_model,
     );
-    let cfg = config::resolve(&spec, &providers, &config::Env::process(&runes_dir))
+    let mut cfg = config::resolve(&spec, &providers, &config::Env::process(&runes_dir))
         .unwrap_or_else(|e| fail(&e));
+    cfg.cache_models_in(runes_dir.join("cache").join("models.json"));
+    // Look the model up now, in the background, so the first turn rarely waits on it.
+    let models = cfg.models.clone();
+    tokio::spawn(async move { models.get().await });
     let compaction = settings::load_compaction(&config_path, &cfg.provider, &cfg.model)
         .unwrap_or_else(|e| fail(&e));
 
