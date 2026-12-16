@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{auth, Config, Kind};
+use crate::models::Known;
 
 /// Used when neither `-m`, `RUNES_MODEL`, the resumed session, nor config.json names one.
 pub const DEFAULT_MODEL: &str = "openai/gpt-4o-mini";
@@ -119,6 +120,7 @@ pub fn resolve(
     let config = |kind, base_url: String, api_key: String| Config {
         provider: name.into(),
         kind,
+        models: Known::lookup(kind, &base_url, &api_key, model, None),
         base_url,
         api_key,
         model: model.into(),

@@ -211,3 +211,58 @@ fn a_ui_that_exits_or_fails_before_connecting_leaves_nothing_behind() {
         .read_dir()
         .is_ok_and(|mut d| d.next().is_some()));
 }
+
+/// A models API on a local port that counts its requests.
+fn models_api(body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    std::thread::spawn(move || {
+        for mut sock in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            counter.fetch_add(1, Ordering::SeqCst);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes());
+        }
+    });
+    (url, hits)
+}
+
+#[test]
+fn the_second_start_reads_the_model_cache_instead_of_the_network() {
+    use std::sync::atomic::Ordering;
+    let home = Home::new("model-cache");
+    let (url, hits) = models_api(r#"{"data": [{"id": "mock", "context_length": 1000}]}"#);
+    let cache = home.0.join(".runes/cache/models.json");
+
+    // First start: no entry, so runes asks in the background and saves the answer.
+    let mut first = home.runes(&["--rpc", "-m", "openai/mock"]);
+    first.env("RUNES_BASE_URL", &url);
+    let mut child = first.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&cache).is_ok_and(|c| c.contains("\"context_tokens\": 1000")) {
+        assert!(Instant::now() < deadline, "cache never written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+    assert_eq!(saved["openai/mock"]["source"], "api");
+
+    // Second start: the entry is fresh, so no request at all.
+    let mut second = home.runes(&["--rpc", "-m", "openai/mock"]);
+    second.env("RUNES_BASE_URL", &url);
+    let mut child = second.spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "no second lookup");
+}

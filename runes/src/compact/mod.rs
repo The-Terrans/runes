@@ -6,7 +6,6 @@
 
 pub mod settings;
 pub mod state;
-pub mod window;
 
 use crate::provider::{Msg, Role, Usage};
 
