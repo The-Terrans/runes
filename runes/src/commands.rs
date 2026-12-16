@@ -46,10 +46,10 @@ env:
   RUNES_BASE_URL      base url for openai (default https://api.openai.com/v1)
   RUNES_API_KEY       key for openai (falls back to OPENAI_API_KEY)
   ANTHROPIC_API_KEY   key for anthropic
-  ANTHROPIC_BASE_URL  base url for anthropic (default https://api.anthropic.com)
   GEMINI_API_KEY      key for gemini
-  GEMINI_BASE_URL     base url for gemini
-                      (default https://generativelanguage.googleapis.com/v1beta)
+
+Other base urls go in ~/.runes/config.json:
+  { \"providers\": { \"anthropic\": { \"base_url\": \"http://127.0.0.1:8799\" } } }
 
 Keys can also go in ~/.runes/auth.json (chmod 600):
   { \"anthropic\": { \"api_key\": \"sk-ant-...\" } }";
