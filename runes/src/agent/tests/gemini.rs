@@ -67,7 +67,7 @@ async fn a_multi_step_tool_turn_sends_each_signature_back_on_its_part() {
     agent.prompt("read it twice", never_cancel()).await;
     assert_eq!(outcome(&drain(&mut rx)), Outcome::Done);
 
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock().unwrap().clone();
     assert!(
         seen[0].get("generationConfig").is_none(),
         "no thinking or limit settings"
