@@ -36,7 +36,7 @@ impl Home {
             .current_dir(self.0.join("work"))
             .env("HOME", &self.0)
             .env_remove("RUNES_BASE_URL")
-            .env("RUNES_API_KEY", "")
+            .env_remove("OPENAI_API_KEY")
             .env_remove("RUNES_MODEL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

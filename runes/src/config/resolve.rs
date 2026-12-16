@@ -29,7 +29,7 @@ const BUILT_INS: [BuiltIn; 3] = [
         name: "openai",
         kind: Kind::OpenAi,
         url: OPENAI_URL,
-        key_vars: &["RUNES_API_KEY", "OPENAI_API_KEY"],
+        key_vars: &["OPENAI_API_KEY"],
     },
     BuiltIn {
         name: "anthropic",
@@ -285,9 +285,12 @@ mod tests {
     }
 
     #[test]
-    fn runes_api_key_still_wins_for_openai() {
-        let e = env(&[("RUNES_API_KEY", "a"), ("OPENAI_API_KEY", "b")]);
-        assert_eq!(resolve("gpt-4o-mini", &none(), &e).unwrap().api_key, "a");
+    fn runes_api_key_is_no_longer_read() {
+        let e = env(&[("RUNES_API_KEY", "a")]);
+        assert_eq!(
+            resolve("gpt-4o-mini", &none(), &e).unwrap_err(),
+            "no API key for \"openai\". Set OPENAI_API_KEY or add it to ~/.runes/auth.json"
+        );
     }
 
     #[test]
