@@ -3,12 +3,12 @@
 chat completions, Anthropic's Messages API, and Gemini's generateContent:
 
     python3 scripts/mock_provider.py
-    RUNES_BASE_URL=http://127.0.0.1:8799/v1 runes -m mock
 
-For Anthropic and Gemini, point them here in ~/.runes/config.json, then use
-`runes -m anthropic/mock` or `runes -m gemini/mock`:
+Point the providers here in ~/.runes/config.json, then use `runes -m openai/mock`,
+`runes -m anthropic/mock`, or `runes -m gemini/mock`:
 
     { "providers": {
+        "openai":    { "base_url": "http://127.0.0.1:8799/v1" },
         "anthropic": { "base_url": "http://127.0.0.1:8799" },
         "gemini":    { "base_url": "http://127.0.0.1:8799/v1beta" } } }
 

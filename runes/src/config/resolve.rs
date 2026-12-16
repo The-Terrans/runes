@@ -20,9 +20,6 @@ struct BuiltIn {
     name: &'static str,
     kind: Kind,
     url: &'static str,
-    /// Overrides `url` and config.json's `base_url`: `RUNES_BASE_URL` for `openai` only,
-    /// as before 0.5.
-    url_var: Option<&'static str>,
     /// Checked in order before auth.json. The last one is named in errors.
     key_vars: &'static [&'static str],
 }
@@ -32,21 +29,18 @@ const BUILT_INS: [BuiltIn; 3] = [
         name: "openai",
         kind: Kind::OpenAi,
         url: OPENAI_URL,
-        url_var: Some("RUNES_BASE_URL"),
         key_vars: &["RUNES_API_KEY", "OPENAI_API_KEY"],
     },
     BuiltIn {
         name: "anthropic",
         kind: Kind::Anthropic,
         url: "https://api.anthropic.com",
-        url_var: None,
         key_vars: &["ANTHROPIC_API_KEY"],
     },
     BuiltIn {
         name: "gemini",
         kind: Kind::Gemini,
         url: "https://generativelanguage.googleapis.com/v1beta",
-        url_var: None,
         key_vars: &["GEMINI_API_KEY"],
     },
 ];
@@ -128,6 +122,14 @@ pub fn resolve(
     providers: &BTreeMap<String, Value>,
     env: &Env,
 ) -> Result<Config, String> {
+    // Gone in 0.5. Ignoring it would quietly send requests meant for a local server to
+    // OpenAI instead.
+    if env.get("RUNES_BASE_URL").is_some() {
+        return Err(format!(
+            "RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: \
+             {{\"providers\": {{\"openai\": {{\"base_url\": \"...\"}}}}}}, then unset it"
+        ));
+    }
     let (customs, overrides) = entries(providers)?;
     let (name, model) = split(spec)?;
     let config = |kind, base_url: String, api_key: String| Config {
@@ -144,7 +146,7 @@ pub fn resolve(
 
     if let Some(b) = BUILT_INS.iter().find(|b| b.name == name) {
         let o = overrides.get(name).cloned().unwrap_or_default();
-        let url = b.url_var.and_then(|v| env.get(v)).or(o.base_url);
+        let url = o.base_url;
         let mut vars: Vec<&str> = o.api_key_env.as_deref().into_iter().collect();
         vars.extend(b.key_vars);
         // A built-in pointed elsewhere (a local server, a mock, a proxy) may go without
@@ -286,19 +288,21 @@ mod tests {
     }
 
     #[test]
-    fn runes_variables_still_set_openai() {
+    fn runes_api_key_still_wins_for_openai() {
+        let e = env(&[("RUNES_API_KEY", "a"), ("OPENAI_API_KEY", "b")]);
+        assert_eq!(resolve("gpt-4o-mini", &none(), &e).unwrap().api_key, "a");
+    }
+
+    #[test]
+    fn runes_base_url_is_refused_with_the_fix() {
         let e = env(&[
             ("RUNES_BASE_URL", "http://localhost:11434/v1"),
-            ("RUNES_API_KEY", "a"),
             ("OPENAI_API_KEY", "b"),
         ]);
-        let cfg = resolve("openai/qwen3", &none(), &e).unwrap();
-        assert_eq!(cfg.base_url, "http://localhost:11434/v1");
-        assert_eq!(cfg.api_key, "a");
-
-        // A local server needs no key.
-        let local = env(&[("RUNES_BASE_URL", "http://localhost:8080/v1")]);
-        assert_eq!(resolve("qwen3", &none(), &local).unwrap().api_key, "");
+        assert_eq!(
+            resolve("qwen3", &none(), &e).unwrap_err(),
+            r#"RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: {"providers": {"openai": {"base_url": "..."}}}, then unset it"#
+        );
     }
 
     #[test]
@@ -381,14 +385,11 @@ mod tests {
         assert_eq!(cfg.base_url, "https://gateway.corp/gemini");
         assert_eq!(cfg.api_key, "corp");
 
-        // RUNES_BASE_URL still wins for openai, as before 0.5.
-        let p = providers(json!({"openai": {"base_url": "http://from-config/v1"}}));
-        let e = env(&[("RUNES_BASE_URL", "http://from-env/v1")]);
-        assert_eq!(resolve("m", &p, &e).unwrap().base_url, "http://from-env/v1");
-        assert_eq!(
-            resolve("m", &p, &env(&[])).unwrap().base_url,
-            "http://from-config/v1"
-        );
+        // A local OpenAI-compatible server, like Ollama, as `openai`.
+        let p = providers(json!({"openai": {"base_url": "http://localhost:11434/v1"}}));
+        let cfg = resolve("qwen3", &p, &env(&[])).unwrap();
+        assert_eq!(cfg.base_url, "http://localhost:11434/v1");
+        assert_eq!(cfg.api_key, "");
     }
 
     #[test]
