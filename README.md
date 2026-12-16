@@ -3,17 +3,24 @@
 A small coding agent in Rust. Two small binaries, no runtime, no `node_modules`:
 `runes`, the engine, which draws nothing, and `runes-tui`, the terminal UI it starts.
 
-**Status: 0.4.** Engine and UI are separate programs talking JSON-RPC over a socket (or stdio with
-`--rpc`). Extensions over stdio JSON-RPC, full-screen terminal UI with `Esc` to stop a turn,
-streaming agent loop, 4 tools, session resume, and compaction when a session nears the model's
-context window.
+**Status: 0.5 implemented on `main`.** Choose OpenAI, Anthropic, Gemini or an OpenAI-compatible
+server. runes streams replies, runs tools and resumes sessions. Extensions can add instructions or
+block a turn without rewriting earlier prompts.
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
 
 ## Install and run
 
-Download the latest release (static Linux x86_64 binaries, `runes` ~3.0 MB and `runes-tui` ~1.0 MB)
-into `~/.local/bin`. The repo is private, so this uses the GitHub CLI (`gh auth login` once):
+For the 0.5 features below, build both binaries from the repository root on `main`:
+
+```sh
+cargo install --path runes
+cargo install --path runes-tui
+```
+
+Alternatively, download the [latest published release](https://github.com/The-Terrans/runes/releases/latest)
+(static Linux x86_64 binaries) into `~/.local/bin`. Releases can lag behind `main`. The repo is
+private, so this uses the GitHub CLI (`gh auth login` once):
 
 ```sh
 mkdir -p ~/.local/bin
@@ -22,7 +29,7 @@ gh release download --repo The-Terrans/runes --pattern 'runes-x86_64-unknown-lin
       runes-x86_64-unknown-linux-musl/runes runes-x86_64-unknown-linux-musl/runes-tui
 ```
 
-Releases are built by `.github/workflows/release.yml` when a tag such as `0.4.0` is pushed.
+Releases are built by `.github/workflows/release.yml` when a version tag is pushed.
 
 runes needs to know its UI. Once, in `~/.runes/config.json`:
 
@@ -39,6 +46,13 @@ Pick a model as `provider/model`, with that provider's key in the environment or
 export ANTHROPIC_API_KEY=sk-ant-...   # or OPENAI_API_KEY, GEMINI_API_KEY
 runes -m anthropic/claude-sonnet-5-5
 ```
+
+Set a default with `RUNES_MODEL` or `"model"` in `~/.runes/config.json`. `-m` overrides both.
+On resume, the session's original model wins over these defaults unless you pass `-m`.
+
+**Upgrading from 0.4:** replace `RUNES_API_KEY` with `OPENAI_API_KEY` or an `auth.json` entry.
+Move `RUNES_BASE_URL` to `providers.openai.base_url` in `config.json`, then unset it. runes
+refuses to start with the old URL variable set.
 
 Any OpenAI-compatible server (Ollama, OpenRouter, llama.cpp, ...) goes in `~/.runes/config.json`,
 as `openai`'s `base_url` or as a provider of its own
@@ -102,14 +116,15 @@ reply fields. Each extension sees the original prompt, even when another adds te
 | `block` | Stop the turn with a reason. No prompt or extension changes are saved. A timeout with `on_timeout: {"turn_start": "block"}` does the same. |
 
 On ordinary turns `fresh` is `null`. Resuming restores system sections in saved order even if
-config changed, so the model sees the same conversation prefix.
+config changed, so the model sees the same conversation prefix. `/clear` starts a new conversation:
+the log keeps earlier turns, but resuming does not bring back the cleared messages or instructions.
 
 ### Compaction
 
 When the conversation nears the model's context window, runes summarises the older part and keeps
-the newest messages word for word. It uses the provider's own token counts, and the window the
-provider reports (OpenRouter does; direct OpenAI doesn't). `/compact [focus]` does it by hand. Set
-the window, or change when it happens, in `~/.runes/config.json`:
+the newest messages word for word. It uses the provider's token counts. Anthropic, Gemini and
+OpenRouter also report the window size; direct OpenAI doesn't. Use `/compact [focus]` to compact
+by hand. Set the window or change the automatic threshold in `~/.runes/config.json`:
 
 ```json
 {
@@ -142,6 +157,8 @@ Without a known window there is no automatic compaction, and runes says so once.
 - Full-screen TUI (`runes-tui`): conversation, input box, status bar with elapsed time
 - `Esc` stops a turn mid-reply or mid-tool. The partial reply is kept, tool calls that never ran
   get a "cancelled" result, and the next prompt works normally
+- [Providers and auth](docs/0.5-PROVIDER_DESIGN.md): per-provider keys, model limits cached in
+  `~/.runes/cache/models.json`, and [prompt caching](docs/0.5-PROVIDER_DESIGN.md#prompt-caching)
 - SSE streaming with text shown as it arrives
 - Tool-call assembly from fragmented deltas (streamed `arguments` are concatenated per index)
 - Agent loop: model → tools → model, up to 40 steps per turn
@@ -162,7 +179,7 @@ Without a known window there is no automatic compaction, and runes says so once.
 ## Test
 
 ```sh
-cargo test                                   # 140 tests: engine, UI server, CLI, protocol, TUI (needs python3)
+cargo test --workspace                       # engine, UI server, CLI, protocol, TUI (needs python3)
 cargo build
 python3 scripts/mock_provider.py &           # fake OpenAI, Anthropic and Gemini on :8799
 # with "providers": {"openai": {"base_url": "http://127.0.0.1:8799/v1"}} in ~/.runes/config.json:
@@ -185,7 +202,10 @@ runes/                 the engine binary
   src/agent/           the turn loop: stream → run tools → repeat, with cancellation
   src/ext/             extension host: processes, hooks, tools and commands, requests
   src/ui/              UI protocol server: socket / --rpc, hello, snapshot, queue and writer
-  src/provider.rs      SSE client, delta accumulation
+  src/config/          provider/model selection, connection settings and API keys
+  src/models/          provider lookups and the model cache
+  src/provider/        OpenAI-compatible, Anthropic and Gemini requests and streams
+  src/compact/         token counts, summary requests and compaction settings
   src/tools.rs         read / write / edit / bash
   src/session/         JSONL logs: ids, per-project folders, append, --continue / --resume
   src/settings.rs      ~/.runes/config.json
@@ -200,6 +220,6 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **Providers and auth** — Anthropic and Gemini built in, API keys per provider,
-   see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md)
-2. **Multiple clients**, then **background mode** — several UIs on one session, and reattaching
+1. **0.6 — [Subscription login and provider extensions](docs/0.5-PROVIDER_DESIGN.md#planned-for-06)**
+2. **0.7 — Background mode:** keep a session running and reattach a UI later.
+3. **0.8 — Multiple clients:** connect several UIs to one session.
