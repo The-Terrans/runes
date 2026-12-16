@@ -31,7 +31,9 @@ runes draws nothing. It starts the UI set in ~/.runes/config.json
 (e.g. { \"ui\": [\"runes-tui\"] }), or talks JSON-RPC on stdin/stdout with --rpc.
 
 options:
-  -m, --model <name>    model id (env RUNES_MODEL)
+  -m, --model <name>    provider/model, e.g. anthropic/claude-sonnet-5-5; a bare
+                        name means openai/<name>. A resumed session keeps its own
+                        model unless this is given
   -r, --resume <id>     resume a session by id, or any unique part of it
   -c, --continue        resume the newest session started in this directory
   -C, --cwd <path>      working directory for tools (default: cwd)
@@ -40,9 +42,14 @@ options:
   -h, --help            this text
 
 env:
-  RUNES_BASE_URL   OpenAI-compatible base url (default https://api.openai.com/v1)
-  RUNES_API_KEY    bearer token (falls back to OPENAI_API_KEY)
-  RUNES_MODEL      model id";
+  RUNES_MODEL         provider/model for new sessions; wins over config.json's \"model\"
+  RUNES_BASE_URL      base url for openai (default https://api.openai.com/v1)
+  RUNES_API_KEY       key for openai (falls back to OPENAI_API_KEY)
+  ANTHROPIC_API_KEY   key for anthropic
+  GEMINI_API_KEY      key for gemini
+
+Keys can also go in ~/.runes/auth.json (chmod 600):
+  { \"anthropic\": { \"api_key\": \"sk-ant-...\" } }";
 
 #[cfg(test)]
 mod tests {

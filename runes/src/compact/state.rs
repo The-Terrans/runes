@@ -3,12 +3,9 @@
 use tokio::task::JoinHandle;
 
 use super::{fmt_tokens, window, Settings};
-use crate::config::Config;
+use crate::config::{Config, Kind};
 use crate::provider::Usage;
 use crate::session::{History, Session};
-
-/// The only provider until 0.5.
-pub const PROVIDER: &str = "openai";
 
 enum Window {
     Known(u64),
@@ -24,6 +21,7 @@ enum Window {
 
 pub struct State {
     pub settings: Settings,
+    provider: String,
     model: String,
     window: Window,
     /// The provider's count for each assistant message in the history, in order.
@@ -37,9 +35,10 @@ pub struct State {
 
 impl State {
     /// Automatic compaction off; counts from the log, if resumed.
-    pub fn new(model: &str, history: &History) -> Self {
+    pub fn new(provider: &str, model: &str, history: &History) -> Self {
         Self {
             settings: Settings::off(),
+            provider: provider.to_string(),
             model: model.to_string(),
             window: Window::Off,
             usages: history.usages.clone(),
@@ -57,9 +56,17 @@ impl State {
             None => {
                 let (url, key, model) =
                     (cfg.base_url.clone(), cfg.api_key.clone(), cfg.model.clone());
+                // Only the OpenAI-style models API is known so far.
+                let openai = cfg.kind == Kind::OpenAi;
                 Window::Pending {
-                    task: tokio::spawn(async move { window::lookup(&url, &key, &model).await }),
-                    saved: history.window(PROVIDER, &cfg.model),
+                    task: tokio::spawn(async move {
+                        if openai {
+                            window::lookup(&url, &key, &model).await
+                        } else {
+                            None
+                        }
+                    }),
+                    saved: history.window(&cfg.provider, &cfg.model),
                 }
             }
         };
@@ -80,8 +87,8 @@ impl State {
                 Some(n) => match self.settings.check_window(n) {
                     Some(problem) => {
                         notice(format!(
-                            "automatic compaction is off: {problem} for {PROVIDER}/{}",
-                            self.model
+                            "automatic compaction is off: {problem} for {}/{}",
+                            self.provider, self.model
                         ));
                         Window::Off
                     }
@@ -89,15 +96,15 @@ impl State {
                 },
                 None => {
                     notice(format!(
-                        "context window of {PROVIDER}/{} is unknown; automatic compaction is \
+                        "context window of {}/{} is unknown; automatic compaction is \
                          off. Set \"context_tokens\" for it in ~/.runes/config.json to turn it on",
-                        self.model
+                        self.provider, self.model
                     ));
                     Window::Off
                 }
             };
             if let Some(n) = found.filter(|&n| Some(n) != saved) {
-                if let Err(e) = session.append_window(PROVIDER, &self.model, n).await {
+                if let Err(e) = session.append_window(&self.provider, &self.model, n).await {
                     notice(format!("session write failed: {e:#}"));
                 }
             }

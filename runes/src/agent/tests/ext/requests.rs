@@ -202,12 +202,7 @@ async fn stub_agent(dir: &Path, host: Arc<Host>) -> Agent {
     let session = Session::create_in(&dir.join("stub"), "mock", dir)
         .await
         .unwrap();
-    let cfg = Config {
-        base_url: String::new(),
-        api_key: String::new(),
-        model: "mock".into(),
-        no_stream_options: Default::default(),
-    };
+    let cfg = Config::openai("", "", "mock");
     Agent::new(cfg, Vec::new(), dir.to_path_buf(), session, host)
 }
 

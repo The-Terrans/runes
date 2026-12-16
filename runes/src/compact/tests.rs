@@ -13,19 +13,16 @@ fn reply(text: &str) -> Msg {
 }
 
 fn call(id: &str) -> Msg {
-    Msg {
-        role: Role::Assistant,
-        content: None,
-        tool_calls: Some(vec![ToolCall {
-            id: id.into(),
-            kind: "function".into(),
-            function: Function {
-                name: "bash".into(),
-                arguments: "{}".into(),
-            },
-        }]),
-        tool_call_id: None,
-    }
+    let call = ToolCall {
+        id: id.into(),
+        kind: "function".into(),
+        function: Function {
+            name: "bash".into(),
+            arguments: "{}".into(),
+        },
+        extra: None,
+    };
+    Msg::assistant(String::new(), vec![call])
 }
 
 /// system, then 3 turns of user + reply; reply k saw `100 * k` tokens before it.
