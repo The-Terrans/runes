@@ -20,10 +20,8 @@ existing OpenAI-compatible provider, one API key per provider, and a single way 
 
 ## Non-goals
 
-- Subscription login (logging in with a Claude or ChatGPT subscription through the browser, like
-  Pi's `/login`). That needs a browser flow and token refresh, and gets its own milestone later.
-- Provider extensions. A daily provider written in Python or TypeScript would bring a runtime back.
-  The interface can come later for rarely used APIs.
+- Subscription login and provider extensions. Both are planned for 0.6, see
+  [Planned for 0.6](#planned-for-06).
 - Per-project config. Everything lives in `~/.runes/` for now.
 
 ## Example setup
@@ -205,15 +203,80 @@ context window. No model list is needed.
 - A few Gemini models think only when asked (`gemini-2.5-flash-lite`). They stay off, because
   runes sends no level.
 
+## Model cache
+
+runes saves what it learns about each model in `~/.runes/cache/models.json`, so startup doesn't
+wait on the network every time (startup must stay under 100 ms, see [GOAL.md](GOAL.md)).
+
+```json
+{
+  "anthropic/claude-sonnet-5-5": {
+    "source": "api", "fetched_at": "2026-12-16T10:00:00Z",
+    "context_tokens": 1000000, "output_tokens": 128000, "thinking": "adaptive"
+  },
+  "bedrock/claude-sonnet-5-5": {
+    "source": "extension:bedrock", "fetched_at": "2026-12-16T10:00:00Z"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `source` | `api` (from the provider's models API), or `extension:<name>` (registered by that extension, 0.6) |
+| `fetched_at` | When runes last saw it |
+| `context_tokens`, `output_tokens` | The model's limits, when known |
+| `thinking` | `adaptive`, `budget`, `default` (Gemini), or `none` |
+
+1. **Startup, entry younger than 24 h:** runes uses it and makes no network call.
+2. **Startup, older entry:** runes uses it for this session and refreshes it in the background for
+   the next one.
+3. **Startup, no entry:** runes calls the models API as today and saves the result.
+4. **Config wins.** A value set in `config.json` (such as a compaction `context_tokens`) is used
+   over the cache.
+5. **A rejected request** (HTTP 400 that names the thinking settings or the output limit) deletes
+   that model's entry, so the next start reads fresh values.
+
+The cache holds no keys, so it needs no special file mode. Deleting the file is always safe.
+
+For extension providers (0.6), the cache lets `-m bedrock/claude-sonnet-5-5` be checked at startup
+without waiting up to 5 s for extension handshakes. If the extension doesn't register that provider
+once its handshake ends, the entry is deleted and the turn fails with an `error` event.
+
+This adds a step to where compaction reads the context window: config, then the cache, then the
+models API, then the log's saved value.
+
+## Planned for 0.6
+
+Not designed in detail yet.
+
+- **Subscription login**: logging in with a Claude or ChatGPT subscription through the browser,
+  like Pi's `/login`. Needs a browser flow and token refresh. Which providers come first is open.
+- **Provider extensions**: an extension registers a provider in its `initialize` reply, next to its
+  `commands` and `tools`, for APIs that are neither built in nor OpenAI-compatible:
+
+  ```json
+  {"protocol": 1, "providers": [{"name": "bedrock"}], "tools": [], "commands": []}
+  ```
+
+  It reuses the extension lifecycle (spawn, handshake, crash isolation, name-clash notices). Three
+  rules differ from hooks:
+
+  1. **Startup check**: the [model cache](#model-cache) lets the model be checked before handshakes
+     end.
+  2. **Timeouts**: a streamed reply can take minutes, so the limit is idle time (no data for a
+     while), not the 3 s hook limit.
+  3. **Crashes**: a provider that crashes fails the turn with an `error` event, instead of being
+     skipped like a hook.
+
+  A daily provider written in Python or TypeScript would bring a runtime back, so the built-in
+  providers stay in Rust.
+
 ## Open questions
 
 1. **Switching model mid-session**, e.g. a `/model` command in the UI. It needs an engine command
    that a UI can send. Not designed yet.
-2. **Subscription login**: which milestone, and which providers first.
-3. **Provider extensions** for rarely used APIs: when the need appears.
-4. **Anthropic prompt caching**: Pi turns it on by default (5 minutes, 1 hour optional) and caches
+2. **Anthropic prompt caching**: Pi turns it on by default (5 minutes, 1 hour optional) and caches
    the system prompt, the last tool, and the last user message.
-5. **Output token limit**: Anthropic requires one on every request. Pi takes it from a built-in
-   model list (16384 for unknown models) and lowers it to fit the context window.
-6. **Models API or a built-in model list**: both models APIs report the output limit (Anthropic
-   `max_tokens`, Gemini `outputTokenLimit`), so 5 can use them. Not decided yet.
+3. **Output token limit**: Anthropic requires one on every request. Pi takes it from a built-in
+   model list (16384 for unknown models) and lowers it to fit the context window. Both models
+   APIs report it (Anthropic `max_tokens`, Gemini `outputTokenLimit`).

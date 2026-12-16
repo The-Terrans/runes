@@ -133,7 +133,7 @@ which is what lets one UI replace another.
 ### Gap between built and designed
 
 - `snapshot.running` is always `null` in 0.3: the one UI connects before any turn can start. The
-  tracking behind it is built and tested, ready for 0.6 and 0.7.
+  tracking behind it is built and tested, ready for 0.7 and 0.8.
 - The socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: the UI starts before the session
   exists, and the file is removed as soon as the UI connects.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
@@ -154,10 +154,13 @@ which is what lets one UI replace another.
 - [ ] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
       (env var or `~/.runes/auth.json`), models picked as `provider/model`
       (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md))
-- [ ] **0.6** — multiple clients: several UIs on one session (first answer to a `ui/*` request
-      wins; the engine stays up while any UI is connected)
+- [ ] **0.6** — subscription login (Claude or ChatGPT subscription through the browser) and
+      provider extensions (an extension registers a provider in `initialize`)
+      (see [PROVIDER_DESIGN.md](PROVIDER_DESIGN.md#planned-for-06))
 - [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
+- [ ] **0.8** — multiple clients: several UIs on one session (first answer to a `ui/*` request
+      wins; the engine stays up while any UI is connected)
 
 ## Drift signals
 
