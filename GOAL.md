@@ -101,7 +101,7 @@ What runes reports while it works, and what it accepts. All of it is built.
 |---|---|---|---|
 | `hello` | no | session id and path, model, cwd, protocol version, extension `/commands`, tools with their source | first, once extension handshakes are done |
 | `snapshot` | no | conversation so far (no system prompt), plus the turn in progress | right after `hello` |
-| `turn_start` | no | the prompt | a turn starts (typed, or from a `/command`) |
+| `turn_start` | no | the original prompt, without extension messages | a turn starts (typed, or from a `/command`) |
 | `text` | no | text | each piece of the reply |
 | `tool_start` | no | id, name, args | a tool starts |
 | `tool_end` | no | id, ok, summary | a tool finishes |
@@ -110,7 +110,7 @@ What runes reports while it works, and what it accepts. All of it is built.
 | `turn_end` | no | outcome, elapsed_ms | always last in a turn; outcome is `done`, `cancelled`, `step_limit`, or `failed` |
 
 Every event also carries a `ts` timestamp. Commands: `prompt`, `command` (runs an extension's
-`/command`), `cancel`, `clear`, `quit`. Inside runes the engine still uses Rust enums
+`/command`), `cancel`, `clear`, `compact`, `quit`. Inside runes the engine still uses Rust enums
 (`runes/src/agent/protocol.rs`); `runes/src/ui/` translates them to the wire.
 
 ### UI requests (0.2–0.3, not events)
@@ -124,7 +124,7 @@ which is what lets one UI replace another.
 | `ui/select` | yes, up to 60 s | a list to pick from | the choice, or `null` |
 | `ui/notify` | no | a short message | none |
 
-### For extensions (0.2, [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md))
+### For extensions (0.2 and 0.5, [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md))
 
 | Event | Waits for an answer? | Extension can |
 |---|---|---|
@@ -161,10 +161,11 @@ system section changes. A block (including a blocking timeout) leaves `fresh` fo
       plain mode removed (see [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md))
 - [x] **0.4** — compaction when the transcript passes a token budget
       (see [docs/0.4-COMPACTION_DESIGN.md](docs/0.4-COMPACTION_DESIGN.md))
-- [ ] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
+- [x] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
       (env var or `~/.runes/auth.json`), models picked as `provider/model`, prompt caching;
-      `turn_start` gets `fresh`, and can set a `system` section (only when fresh), add a `message`,
-      or block the turn; 0.2's `context` is removed
+      [model cache](docs/0.5-PROVIDER_DESIGN.md#model-cache) and
+      [`turn_start`](docs/0.2-EXTENSION_DESIGN.md#turn_start-05) with `fresh`, `system`, `message`
+      and `block` instead of `context`
       (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
 - [ ] **0.6** — subscription login (Claude or ChatGPT subscription through the browser) and
       provider extensions (an extension registers a provider in `initialize`)
