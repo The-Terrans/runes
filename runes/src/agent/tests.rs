@@ -168,13 +168,8 @@ pub(crate) fn tmp(name: &str) -> PathBuf {
 
 async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>, PathBuf) {
     let dir = tmp(name);
-    let cfg = Config {
-        base_url: url.into(),
-        api_key: String::new(),
-        model: "mock".into(),
-        no_stream_options: Default::default(),
-    };
-    let session = Session::create_in(&dir.join("sessions"), "mock", &dir)
+    let cfg = Config::openai(url, "", "mock");
+    let session = Session::create_in(&dir.join("sessions"), &cfg.spec(), &dir)
         .await
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -302,6 +297,49 @@ async fn runs_tools_and_sends_results_back() {
 }
 
 #[tokio::test]
+async fn replies_are_logged_with_their_writer_but_sent_without_it() {
+    let (url, seen) = fake_provider(vec![
+        vec![tool(0, "call_1", "read", json!({"path": "note.txt"}))],
+        vec![text("done")],
+    ])
+    .await;
+    let (mut agent, mut rx, dir) = agent(&url, "writer").await;
+    std::fs::write(dir.join("note.txt"), "hi\n").unwrap();
+
+    agent.prompt("read it", never_cancel()).await;
+    assert_eq!(outcome(&drain(&mut rx)), Outcome::Done);
+
+    let log = std::fs::read_to_string(agent.session.path()).unwrap();
+    let lines: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        lines[0]["model"], "openai/mock",
+        "the meta line names provider/model"
+    );
+    let replies: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["message"]["role"] == "assistant")
+        .collect();
+    assert_eq!(replies.len(), 2);
+    for r in replies {
+        assert_eq!(r["message"]["provider"], "openai");
+        assert_eq!(r["message"]["model"], "mock");
+    }
+
+    // The provider never sees runes' own fields.
+    let second = &seen.lock().unwrap()[1];
+    let sent = second["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert!(sent.get("provider").is_none() && sent.get("model").is_none());
+}
+
+#[tokio::test]
 async fn cancel_mid_stream_keeps_partial_text_and_next_turn_works() {
     let (url, seen) = fake_provider(vec![
         vec![text("Hel"), after(5_000, text("lo"))],
@@ -396,12 +434,7 @@ async fn provider_error_ends_turn_as_failed() {
 async fn resumed_sessions_get_a_fresh_system_prompt_first() {
     let (url, seen) = fake_provider(vec![vec![text("again")]]).await;
     let dir = tmp("resume-system");
-    let cfg = Config {
-        base_url: url,
-        api_key: String::new(),
-        model: "mock".into(),
-        no_stream_options: Default::default(),
-    };
+    let cfg = Config::openai(&url, "", "mock");
     let session = Session::create_in(&dir.join("sessions"), "mock", &dir)
         .await
         .unwrap();
@@ -444,15 +477,11 @@ fn dangling_tool_calls_get_results_in_place() {
             name: "bash".into(),
             arguments: "{}".into(),
         },
+        extra: None,
     };
     let mut msgs = vec![
         Msg::user("go"),
-        Msg {
-            role: Role::Assistant,
-            content: None,
-            tool_calls: Some(vec![call("a"), call("b")]),
-            tool_call_id: None,
-        },
+        Msg::assistant(String::new(), vec![call("a"), call("b")]),
         Msg::tool("a", "done"),
         Msg::user("next"),
     ];

@@ -30,7 +30,7 @@ enum Mode {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut cfg = config::Config::from_env()?;
+    let mut model_flag: Option<String> = None;
     let mut cwd = std::env::current_dir()?;
     let mut resume: Option<String> = None;
     let mut cont = false;
@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
         let mut value =
             || -> Result<String> { args.next().ok_or_else(|| anyhow!("{arg} needs a value")) };
         match arg.as_str() {
-            "-m" | "--model" => cfg.model = value()?,
+            "-m" | "--model" => model_flag = Some(value()?),
             "-r" | "--resume" => resume = Some(value()?),
             "-c" | "--continue" => cont = true,
             "-C" | "--cwd" => cwd = PathBuf::from(value()?),
@@ -78,14 +78,35 @@ async fn main() -> Result<()> {
         }
     };
 
-    let compaction = settings::load_compaction(
-        &runes_dir.join("config.json"),
-        compact::state::PROVIDER,
-        &cfg.model,
-    )
-    .map_err(|e| anyhow!(e))?;
-    let warning = cfg.warning();
     let cwd = std::fs::canonicalize(&cwd).with_context(|| format!("cwd {}", cwd.display()))?;
+
+    // The session first: a resumed one keeps the model it was started with.
+    let resumed = match (resume, cont) {
+        (Some(part), _) => Some(session::Session::find(&part).await?),
+        (None, true) => session::Session::latest(&cwd).await?,
+        (None, false) => None,
+    };
+    let resumed = match resumed {
+        Some(path) => Some(session::Session::resume(&path).await?),
+        None => None,
+    };
+
+    // Checked before any UI starts, so a problem is one clear line in the terminal.
+    let config_path = runes_dir.join("config.json");
+    let (config_model, providers) =
+        settings::load_models(&config_path).unwrap_or_else(|e| fail(&e));
+    let spec = config::pick(
+        model_flag,
+        resumed
+            .as_ref()
+            .and_then(|(s, _)| s.history().model.clone()),
+        std::env::var("RUNES_MODEL").ok(),
+        config_model,
+    );
+    let cfg = config::resolve(&spec, &providers, &config::Env::process(&runes_dir))
+        .unwrap_or_else(|e| fail(&e));
+    let compaction = settings::load_compaction(&config_path, &cfg.provider, &cfg.model)
+        .unwrap_or_else(|e| fail(&e));
 
     // Start the UI before anything else, so a UI that fails leaves nothing behind.
     let launched = match &mode {
@@ -99,21 +120,16 @@ async fn main() -> Result<()> {
         },
     };
 
-    let resume = match (resume, cont) {
-        (Some(part), _) => Some(session::Session::find(&part).await?),
-        (None, true) => session::Session::latest(&cwd).await?,
-        (None, false) => None,
-    };
-    let (session, msgs) = match resume {
-        Some(path) => session::Session::resume(&path).await?,
+    let (session, msgs) = match resumed {
+        Some(r) => r,
         None => (
-            session::Session::create(&cfg.model, &cwd).await?,
+            session::Session::create(&cfg.spec(), &cwd).await?,
             Vec::new(),
         ),
     };
     let session_id = session.id.clone();
     let session_path = session.path().to_path_buf();
-    let model = cfg.model.clone();
+    let model = cfg.spec();
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::channel(8);
@@ -125,9 +141,6 @@ async fn main() -> Result<()> {
     };
     // No config file: an empty host, nothing started.
     let host = ext::Host::load(&runes_dir, ctx, event_tx);
-    if let Some(w) = warning {
-        host.emit(agent::Event::Error(w));
-    }
     let mut agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
     agent.enable_compaction(compaction);
     let transcript = agent.transcript();
@@ -187,4 +200,10 @@ async fn main() -> Result<()> {
     // Exit now: a stdin read still blocked in the background would otherwise keep the
     // runtime from shutting down.
     std::process::exit(0)
+}
+
+/// Print one `runes: ...` line and exit, for a startup problem the user has to fix.
+fn fail(msg: &str) -> ! {
+    eprintln!("runes: {msg}");
+    std::process::exit(1)
 }

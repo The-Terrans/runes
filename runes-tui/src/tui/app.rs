@@ -730,16 +730,12 @@ mod tests {
                 name: "read".into(),
                 arguments: r#"{"path":"a.rs"}"#.into(),
             },
+            extra: None,
         };
         app.load_history(&[
             Msg::system("sys"),
             Msg::user("hi"),
-            Msg {
-                role: Role::Assistant,
-                content: None,
-                tool_calls: Some(vec![call]),
-                tool_call_id: None,
-            },
+            Msg::assistant(String::new(), vec![call]),
             Msg::tool("c1", "Error: missing"),
         ]);
         assert!(matches!(&app.entries[0], Entry::User(t) if t == "hi"));

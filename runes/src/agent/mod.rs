@@ -117,7 +117,7 @@ impl Agent {
             )));
         }
         let settled = Arc::new(Mutex::new(msgs[1..].to_vec()));
-        let compaction = compact::State::new(&cfg.model, session.history());
+        let compaction = compact::State::new(&cfg.provider, &cfg.model, session.history());
         Self {
             cfg,
             msgs,
@@ -136,6 +136,17 @@ impl Agent {
 
     fn settle(&self) {
         *self.settled.lock().unwrap() = self.msgs[1..].to_vec();
+    }
+
+    /// A model reply, marked with the provider and model that wrote it, so its `extra`
+    /// only ever goes back to them.
+    fn reply(&self, text: String, calls: Vec<ToolCall>, extra: Option<Value>) -> Msg {
+        Msg {
+            provider: Some(self.cfg.provider.clone()),
+            model: Some(self.cfg.model.clone()),
+            extra,
+            ..Msg::assistant(text, calls)
+        }
     }
 
     /// Run one user prompt to completion, cancellation, or failure.
@@ -234,22 +245,19 @@ impl Agent {
                 // Keep what the user already saw, and tell the model it was cut off.
                 if !partial.trim().is_empty() {
                     let text = format!("{}\n\n[interrupted by the user]", partial.trim_end());
-                    self.push(Msg::text(Role::Assistant, text)).await;
+                    self.push(self.reply(text, Vec::new(), None)).await;
                 }
                 return Ok(Outcome::Cancelled);
             };
-            let provider::Reply { text, calls, usage } = result?;
-
-            self.push_reply(
-                Msg {
-                    role: Role::Assistant,
-                    content: (!text.is_empty()).then_some(text),
-                    tool_calls: (!calls.is_empty()).then(|| calls.clone()),
-                    tool_call_id: None,
-                },
+            let provider::Reply {
+                text,
+                calls,
                 usage,
-            )
-            .await;
+                extra,
+            } = result?;
+
+            self.push_reply(self.reply(text, calls.clone(), extra), usage)
+                .await;
 
             if calls.is_empty() {
                 return Ok(Outcome::Done);

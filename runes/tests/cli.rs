@@ -25,6 +25,7 @@ impl Home {
             .env("HOME", &self.0)
             .env("RUNES_BASE_URL", "http://127.0.0.1:9/v1")
             .env("RUNES_API_KEY", "")
+            .env_remove("RUNES_MODEL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -63,6 +64,23 @@ fn without_a_ui_it_explains_and_starts_nothing() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains(r#"{ "ui": ["runes-tui"] }"#), "{err}");
     assert!(err.contains("runes --ui runes-tui"), "{err}");
+    assert_eq!(home.sessions(), 0);
+}
+
+#[test]
+fn a_bad_model_fails_in_one_line_before_the_ui_starts() {
+    let home = Home::new("bad-model");
+    let marker = home.0.join("ui-started");
+    let ui = format!("touch {}", marker.display());
+    let child = home.runes(&["-m", "gemni/x", "--ui", &ui]).spawn().unwrap();
+    let out = finish(child, Duration::from_secs(5));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        err.trim(),
+        r#"runes: unknown provider "gemni". Known: openai, anthropic, gemini"#
+    );
+    assert!(!marker.exists(), "the UI must not start");
     assert_eq!(home.sessions(), 0);
 }
 

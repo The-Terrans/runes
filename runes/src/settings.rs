@@ -1,7 +1,8 @@
-//! `~/.runes/config.json`: which extensions to start, which UI, and compaction settings.
+//! `~/.runes/config.json`: which extensions to start, which UI, which model and providers,
+//! and compaction settings.
 //!
-//! Only `extensions`, `ui`, `compaction`, and the `compaction` blocks under `providers` are
-//! read. Other keys, such as `mcp_servers`, are ignored for now.
+//! Only `extensions`, `ui`, `model`, `providers`, and `compaction` are read. Other keys,
+//! such as `mcp_servers`, are ignored for now.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ struct File {
     #[serde(default)]
     extensions: Vec<ExtConfig>,
     ui: Option<Vec<String>>,
+    model: Option<String>,
     compaction: Option<Value>,
     providers: Option<BTreeMap<String, Value>>,
 }
@@ -83,6 +85,17 @@ pub fn load_ui(path: &Path) -> Result<Option<Vec<String>>, String> {
         Some(cmd) => Ok(Some(expand_all(&cmd))),
         None => Ok(None),
     }
+}
+
+/// The default `model` and the `providers` entries. Both empty if the file is missing.
+pub fn load_models(path: &Path) -> Result<(Option<String>, BTreeMap<String, Value>), String> {
+    Ok(match read(path)? {
+        Some(f) => (
+            f.model.filter(|m| !m.is_empty()),
+            f.providers.unwrap_or_default(),
+        ),
+        None => (None, BTreeMap::new()),
+    })
 }
 
 /// Compaction settings for `provider`/`model`. Defaults if the file is missing.

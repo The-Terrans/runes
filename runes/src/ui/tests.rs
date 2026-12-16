@@ -69,12 +69,7 @@ async fn connect(
     };
     let engine_info = (session.id.clone(), session.path().to_path_buf());
     let host = Host::load(&runes, ctx, event_tx);
-    let cfg = Config {
-        base_url: url.into(),
-        api_key: String::new(),
-        model: "mock".into(),
-        no_stream_options: Default::default(),
-    };
+    let cfg = Config::openai(url, "", "mock");
     let agent = Agent::new(cfg, history, dir.clone(), session, host.clone());
     let transcript = agent.transcript();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));

@@ -10,6 +10,8 @@ use crate::provider::{Msg, Role, Usage};
 /// What a log holds, as of its last line.
 #[derive(Default, Debug)]
 pub struct History {
+    /// The meta line's model: `provider/model`, or a bare name from before 0.5.
+    pub model: Option<String>,
     pub msgs: Vec<Msg>,
     /// The provider's count for each assistant message in `msgs`, in order.
     pub usages: Vec<Option<Usage>>,
@@ -38,6 +40,7 @@ pub fn parse(raw: &str) -> History {
             continue;
         };
         match v["type"].as_str() {
+            Some("meta") => h.model = v["model"].as_str().map(String::from),
             Some("message") => message(&mut h, &v),
             Some("compaction") => compaction(&mut h, &v),
             Some("context_window") => window(&mut h, &v),
@@ -132,6 +135,37 @@ mod tests {
             100,
             "a message without a count (cut off by the user) keeps the newest count"
         );
+    }
+
+    #[test]
+    fn the_meta_model_and_each_reply_writer_are_read_back() {
+        let h = parse(&lines(&[
+            json!({"type": "meta", "model": "gemini/gemini-3-pro"}),
+            msg("user", "a"),
+            json!({"type": "message", "message": {
+                "role": "assistant", "content": "b",
+                "provider": "gemini", "model": "gemini-3-pro",
+                "extra": {"thoughtSignature": "s1"},
+                "tool_calls": [{"id": "c", "type": "function",
+                                "function": {"name": "read", "arguments": "{}"},
+                                "extra": {"thoughtSignature": "s2"}}]
+            }}),
+        ]));
+        assert_eq!(h.model.as_deref(), Some("gemini/gemini-3-pro"));
+        let written = &h.msgs[1];
+        assert_eq!(written.provider.as_deref(), Some("gemini"));
+        assert_eq!(written.model.as_deref(), Some("gemini-3-pro"));
+        assert_eq!(written.extra, Some(json!({"thoughtSignature": "s1"})));
+        let call = &written.tool_calls.as_ref().unwrap()[0];
+        assert_eq!(call.extra, Some(json!({"thoughtSignature": "s2"})));
+
+        // A 0.4 log: bare model, replies without a writer.
+        let old = parse(&lines(&[
+            json!({"type": "meta", "model": "gpt-4o-mini"}),
+            reply("x", 1),
+        ]));
+        assert_eq!(old.model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(old.msgs[0].provider, None);
     }
 
     #[test]

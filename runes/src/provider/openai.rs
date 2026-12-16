@@ -1,3 +1,6 @@
+//! OpenAI-compatible chat completions: OpenAI itself, and any server that speaks the same
+//! format (Ollama, OpenRouter, llama.cpp).
+
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -7,58 +10,51 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::{clip, split_frames, Function, Msg, Reply, Role, ToolCall, ToolDef, Usage};
 use crate::config::Config;
 
-// ---------------------------------------------------------------- transcript
+/// One message in the request. Only the fields this API knows: runes' own (`provider`,
+/// `model`, `extra`) are never sent.
+#[derive(Serialize)]
+struct WireMsg<'a> {
+    role: Role,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<WireCall<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+}
 
-pub use runes_protocol::{Function, Msg, Role, ToolCall};
-
-// --------------------------------------------------------------- tool schema
-
-#[derive(Serialize, Clone)]
-pub struct ToolDef {
+#[derive(Serialize)]
+struct WireCall<'a> {
+    id: &'a str,
     #[serde(rename = "type")]
-    pub kind: &'static str,
-    pub function: FnDef,
+    kind: &'a str,
+    function: &'a Function,
 }
 
-#[derive(Serialize, Clone)]
-pub struct FnDef {
-    pub name: String,
-    pub description: String,
-    pub parameters: Value,
+fn wire(msgs: &[Msg]) -> Vec<WireMsg<'_>> {
+    msgs.iter()
+        .map(|m| WireMsg {
+            role: m.role,
+            content: m.content.as_deref(),
+            tool_calls: m.tool_calls.as_ref().map(|calls| {
+                calls
+                    .iter()
+                    .map(|c| WireCall {
+                        id: &c.id,
+                        kind: &c.kind,
+                        function: &c.function,
+                    })
+                    .collect()
+            }),
+            tool_call_id: m.tool_call_id.as_deref(),
+        })
+        .collect()
 }
-
-// -------------------------------------------------------------------- usage
-
-/// The provider's token count for one request: what it read, and what it wrote.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct Usage {
-    #[serde(default)]
-    pub prompt_tokens: u64,
-    #[serde(default)]
-    pub completion_tokens: u64,
-}
-
-impl Usage {
-    /// The size of the conversation up to and including the reply.
-    pub fn total(&self) -> u64 {
-        self.prompt_tokens + self.completion_tokens
-    }
-}
-
-/// One finished model reply.
-pub struct Reply {
-    pub text: String,
-    pub calls: Vec<ToolCall>,
-    /// `None` when the provider sent no count.
-    pub usage: Option<Usage>,
-}
-
-// ------------------------------------------------------------------- runner
 
 /// Open one streamed completion, passing each text delta to `on_text` as it arrives.
-/// Returns the assistant's text, any tool calls it requested, and the token count.
 pub async fn stream_chat(
     cfg: &Config,
     msgs: &[Msg],
@@ -71,7 +67,7 @@ pub async fn stream_chat(
 
     let mut body = json!({
         "model": cfg.model,
-        "messages": msgs,
+        "messages": wire(msgs),
         "stream": true,
     });
     if !tools.is_empty() {
@@ -143,21 +139,12 @@ pub async fn stream_chat(
     if text.is_empty() && calls.is_empty() {
         bail!("provider returned an empty response");
     }
-    Ok(Reply { text, calls, usage })
-}
-
-fn clip(text: &str) -> String {
-    text.chars().take(600).collect()
-}
-
-/// Pull complete `\n\n`-terminated frames out of the buffer, keeping the rest.
-pub fn split_frames(buf: &mut String) -> Vec<String> {
-    let mut frames = Vec::new();
-    while let Some(pos) = buf.find("\n\n") {
-        let frame: String = buf.drain(..pos + 2).collect();
-        frames.push(frame);
-    }
-    frames
+    Ok(Reply {
+        text,
+        calls,
+        usage,
+        extra: None,
+    })
 }
 
 #[derive(Default)]
@@ -194,6 +181,7 @@ impl Accum {
                         p.args
                     },
                 },
+                extra: None,
             })
             .collect()
     }
@@ -295,13 +283,33 @@ mod tests {
     }
 
     #[test]
-    fn frames_survive_chunk_boundaries() {
-        let mut buf = String::from("data: {\"a\":1}\n\ndata: {\"b");
-        assert_eq!(split_frames(&mut buf), vec!["data: {\"a\":1}\n\n"]);
-        assert_eq!(buf, "data: {\"b");
-        buf.push_str(":2}\n\n");
-        assert_eq!(split_frames(&mut buf), vec!["data: {\"b:2}\n\n"]);
-        assert!(buf.is_empty());
+    fn only_fields_the_api_knows_are_sent() {
+        let call = ToolCall {
+            id: "c1".into(),
+            kind: "function".into(),
+            function: Function {
+                name: "read".into(),
+                arguments: "{}".into(),
+            },
+            extra: Some(json!({"sig": "x"})),
+        };
+        let reply = Msg {
+            provider: Some("openai".into()),
+            model: Some("gpt-4o-mini".into()),
+            extra: Some(json!({"sig": "y"})),
+            ..Msg::assistant(String::new(), vec![call])
+        };
+        let msgs = [Msg::user("go"), reply, Msg::tool("c1", "done")];
+        assert_eq!(
+            serde_json::to_value(wire(&msgs)).unwrap(),
+            json!([
+                {"role": "user", "content": "go"},
+                {"role": "assistant", "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+                ]},
+                {"role": "tool", "content": "done", "tool_call_id": "c1"}
+            ])
+        );
     }
 
     #[test]
