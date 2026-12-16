@@ -5,6 +5,7 @@ OpenAI-compatible chat completions and Anthropic's Messages API:
     python3 scripts/mock_provider.py
     RUNES_BASE_URL=http://127.0.0.1:8799/v1 runes -m mock
     ANTHROPIC_BASE_URL=http://127.0.0.1:8799 ANTHROPIC_API_KEY=x runes -m anthropic/mock
+    GEMINI_BASE_URL=http://127.0.0.1:8799/v1beta GEMINI_API_KEY=x runes -m gemini/mock
 
 Reply depends on the last message:
 - a tool result         -> a short text answer about it
@@ -19,7 +20,8 @@ the 40,000-token window from the models API, a turn after a "big" prompt compact
 
 In Anthropic mode, replies start with a thinking block signed "mock-signature", and a
 request that sends a thinking block back with any other signature gets HTTP 400, the
-way Anthropic rejects thinking from another model.
+way Anthropic rejects thinking from another model. In Gemini mode, a function call sent
+back without a signature gets HTTP 400, the way Gemini 3 rejects it.
 """
 import json
 import time
@@ -90,6 +92,11 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith("/models"):
             ids = ["gpt-4o-mini", "mock"]
             self.json_reply(200, {"data": [{"id": i, "context_length": CONTEXT_TOKENS} for i in ids]})
+        elif "/v1beta/models/" in self.path:
+            self.json_reply(200, {
+                "name": "models/" + self.path.rsplit("/", 1)[-1], "inputTokenLimit": CONTEXT_TOKENS,
+                "outputTokenLimit": OUTPUT_TOKENS, "thinking": True,
+            })
         elif "/v1/models/" in self.path:
             self.json_reply(200, {
                 "type": "model", "id": self.path.rsplit("/", 1)[-1],
@@ -103,6 +110,8 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path.endswith("/v1/messages"):
             self.anthropic(body)
+        elif ":streamGenerateContent" in self.path:
+            self.gemini(body)
         else:
             self.openai(body)
         self.close_connection = True
@@ -195,6 +204,38 @@ class H(BaseHTTPRequestHandler):
             self.send({"type": "message_delta", "delta": {"stop_reason": stop},
                        "usage": {"output_tokens": done}}, "message_delta")
             self.send({"type": "message_stop"}, "message_stop")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def gemini(self, body):
+        contents = body["contents"]
+        for c in contents:
+            calls = [p for p in c["parts"] if "functionCall" in p]
+            if calls and not calls[0].get("thoughtSignature"):
+                self.json_reply(400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                    "message": "Function call is missing a thought_signature"}})
+                return
+        last = contents[-1]["parts"]
+        responses = [p["functionResponse"]["response"]["result"] for p in last if "functionResponse" in p]
+        text = "\n".join(p.get("text", "") for p in last)
+        system = "".join(p["text"] for p in body.get("systemInstruction", {}).get("parts", []))
+        action = decide(system, "tool" if responses else "user", responses[-1] if responses else text)
+        prompt = count(contents) + len(system) // 4
+        self.stream()
+        try:
+            if action[0] == "say":
+                _, text, delay = action
+                for word in text.split(" "):
+                    self.send({"candidates": [{"content": {"role": "model", "parts": [{"text": word + " "}]}}]})
+                    time.sleep(delay)
+                parts = [{"text": "", "thoughtSignature": SIGNATURE}]
+            else:
+                _, tool, frags = action
+                parts = [{"functionCall": {"name": tool, "args": json.loads("".join(frags))},
+                          "thoughtSignature": SIGNATURE}]
+            self.send({"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
+                       "usageMetadata": {"promptTokenCount": prompt, "cachedContentTokenCount": prompt // 2,
+                                         "candidatesTokenCount": 10}})
         except (BrokenPipeError, ConnectionResetError):
             pass
 

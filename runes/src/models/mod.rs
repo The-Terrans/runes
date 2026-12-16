@@ -3,6 +3,7 @@
 
 mod anthropic;
 pub mod cache;
+mod gemini;
 mod openai;
 
 use std::future::Future;
@@ -68,8 +69,7 @@ impl Known {
                 match kind {
                     Kind::OpenAi => openai::lookup(&url, &key, &model).await,
                     Kind::Anthropic => anthropic::lookup(&url, &key, &model).await,
-                    // Gemini's models API arrives with its provider.
-                    Kind::Gemini => Err(()),
+                    Kind::Gemini => gemini::lookup(&url, &key, &model).await,
                 }
             })
         });

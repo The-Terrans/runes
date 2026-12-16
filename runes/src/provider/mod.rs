@@ -3,11 +3,12 @@
 //! (the agent loop, tools, events, the session log) is shared.
 
 pub mod anthropic;
+pub mod gemini;
 mod openai;
 
 use std::borrow::Cow;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,7 +82,7 @@ pub async fn stream_chat(
     match cfg.kind {
         Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, on_text).await,
         Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, on_text).await,
-        Kind::Gemini => bail!("provider \"{}\" is not available yet", cfg.provider),
+        Kind::Gemini => gemini::stream_chat(cfg, &msgs, tools, on_text).await,
     }
 }
 

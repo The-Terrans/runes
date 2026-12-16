@@ -21,7 +21,7 @@ struct BuiltIn {
     kind: Kind,
     url: &'static str,
     /// Overrides `url`: `RUNES_BASE_URL` for `openai` (as before 0.5), and
-    /// `ANTHROPIC_BASE_URL` (as Anthropic's SDKs read it), e.g. for a local mock.
+    /// `ANTHROPIC_BASE_URL` / `GEMINI_BASE_URL`, e.g. for a local mock.
     url_var: Option<&'static str>,
     /// Checked in order before auth.json. The last one is named in errors.
     key_vars: &'static [&'static str],
@@ -46,7 +46,7 @@ const BUILT_INS: [BuiltIn; 3] = [
         name: "gemini",
         kind: Kind::Gemini,
         url: "https://generativelanguage.googleapis.com/v1beta",
-        url_var: None,
+        url_var: Some("GEMINI_BASE_URL"),
         key_vars: &["GEMINI_API_KEY"],
     },
 ];

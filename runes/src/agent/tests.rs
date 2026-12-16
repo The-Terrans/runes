@@ -10,6 +10,7 @@ use super::*;
 mod anthropic;
 mod compaction;
 pub(crate) mod ext;
+mod gemini;
 
 // ------------------------------------------------------------ fake provider
 
