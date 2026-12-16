@@ -128,7 +128,7 @@ which is what lets one UI replace another.
 | Event | Waits for an answer? | Extension can |
 |---|---|---|
 | `session_start` / `session_end` | no | set up / clean up |
-| `turn_start` | yes | add a `message` in front of the prompt, or block the turn (0.5) |
+| `turn_start` | yes | set its system prompt section (only when `fresh`), add a `message` in front of the prompt, or block the turn (0.5) |
 | `turn_end` | no | react, e.g. send a notification |
 | `tool_call` | yes | allow, block, or change the args |
 | `tool_result` | yes | replace the output |
