@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Minimal mock provider for trying runes without an API key. It speaks both
-OpenAI-compatible chat completions and Anthropic's Messages API:
+"""Minimal mock provider for trying runes without an API key. It speaks OpenAI-compatible
+chat completions, Anthropic's Messages API, and Gemini's generateContent:
 
     python3 scripts/mock_provider.py
     RUNES_BASE_URL=http://127.0.0.1:8799/v1 runes -m mock
-    ANTHROPIC_BASE_URL=http://127.0.0.1:8799 ANTHROPIC_API_KEY=x runes -m anthropic/mock
-    GEMINI_BASE_URL=http://127.0.0.1:8799/v1beta GEMINI_API_KEY=x runes -m gemini/mock
+
+For Anthropic and Gemini, point them here in ~/.runes/config.json, then use
+`runes -m anthropic/mock` or `runes -m gemini/mock`:
+
+    { "providers": {
+        "anthropic": { "base_url": "http://127.0.0.1:8799" },
+        "gemini":    { "base_url": "http://127.0.0.1:8799/v1beta" } } }
 
 Reply depends on the last message:
 - a tool result         -> a short text answer about it

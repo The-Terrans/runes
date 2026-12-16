@@ -20,8 +20,8 @@ struct BuiltIn {
     name: &'static str,
     kind: Kind,
     url: &'static str,
-    /// Overrides `url`: `RUNES_BASE_URL` for `openai` (as before 0.5), and
-    /// `ANTHROPIC_BASE_URL` / `GEMINI_BASE_URL`, e.g. for a local mock.
+    /// Overrides `url` and config.json's `base_url`: `RUNES_BASE_URL` for `openai` only,
+    /// as before 0.5.
     url_var: Option<&'static str>,
     /// Checked in order before auth.json. The last one is named in errors.
     key_vars: &'static [&'static str],
@@ -39,14 +39,14 @@ const BUILT_INS: [BuiltIn; 3] = [
         name: "anthropic",
         kind: Kind::Anthropic,
         url: "https://api.anthropic.com",
-        url_var: Some("ANTHROPIC_BASE_URL"),
+        url_var: None,
         key_vars: &["ANTHROPIC_API_KEY"],
     },
     BuiltIn {
         name: "gemini",
         kind: Kind::Gemini,
         url: "https://generativelanguage.googleapis.com/v1beta",
-        url_var: Some("GEMINI_BASE_URL"),
+        url_var: None,
         key_vars: &["GEMINI_API_KEY"],
     },
 ];
@@ -113,6 +113,14 @@ struct Custom {
     api_key_env: Option<String>,
 }
 
+/// A built-in's entry may move it elsewhere (a proxy, a local mock) and name its own key
+/// variable; only `kind` is off limits.
+#[derive(Default, Clone)]
+struct Override {
+    base_url: Option<String>,
+    api_key_env: Option<String>,
+}
+
 /// The `Config` for `spec` (`provider/model`, or a bare model name for `openai`).
 /// Errors are one line, saying what to do.
 pub fn resolve(
@@ -120,7 +128,7 @@ pub fn resolve(
     providers: &BTreeMap<String, Value>,
     env: &Env,
 ) -> Result<Config, String> {
-    let customs = customs(providers)?;
+    let (customs, overrides) = entries(providers)?;
     let (name, model) = split(spec)?;
     let config = |kind, base_url: String, api_key: String| Config {
         provider: name.into(),
@@ -135,14 +143,22 @@ pub fn resolve(
     };
 
     if let Some(b) = BUILT_INS.iter().find(|b| b.name == name) {
-        let url = b.url_var.and_then(|v| env.get(v));
-        let key = env.key(b.key_vars, name)?;
-        // Only `openai` pointed elsewhere (`RUNES_BASE_URL`, e.g. a local server) may
-        // go without a key.
-        let key = match (key, &url) {
+        let o = overrides.get(name).cloned().unwrap_or_default();
+        let url = b.url_var.and_then(|v| env.get(v)).or(o.base_url);
+        let mut vars: Vec<&str> = o.api_key_env.as_deref().into_iter().collect();
+        vars.extend(b.key_vars);
+        // A built-in pointed elsewhere (a local server, a mock, a proxy) may go without
+        // a key; its own API needs one.
+        let key = match (env.key(&vars, name)?, &url) {
             (Some(k), _) => k,
-            (None, Some(u)) if u.trim_end_matches('/') != OPENAI_URL => String::new(),
-            (None, _) => return Err(env.missing(name, b.key_vars[b.key_vars.len() - 1])),
+            (None, Some(u)) if u.trim_end_matches('/') != b.url => String::new(),
+            (None, _) => {
+                let named = o
+                    .api_key_env
+                    .as_deref()
+                    .unwrap_or(b.key_vars[b.key_vars.len() - 1]);
+                return Err(env.missing(name, named));
+            }
         };
         return Ok(config(b.kind, url.unwrap_or_else(|| b.url.into()), key));
     }
@@ -178,20 +194,30 @@ fn split(spec: &str) -> Result<(&str, &str), String> {
     Ok((provider, model))
 }
 
+type Entries = (BTreeMap<String, Custom>, BTreeMap<String, Override>);
+
 /// Check every entry under `providers`, not only the one in use, so a broken config
-/// shows up at once.
-fn customs(providers: &BTreeMap<String, Value>) -> Result<BTreeMap<String, Custom>, String> {
+/// shows up at once. Returns the custom providers and the built-ins' overrides.
+fn entries(providers: &BTreeMap<String, Value>) -> Result<Entries, String> {
     let mut out = BTreeMap::new();
+    let mut overrides = BTreeMap::new();
     for (name, value) in providers {
         let conn: Conn = serde_json::from_value(value.clone())
             .map_err(|e| format!("providers.{name} in config.json: {e}"))?;
         let built_in = BUILT_INS.iter().any(|b| b.name == name);
         if built_in {
-            if conn.kind.is_some() || conn.base_url.is_some() || conn.api_key_env.is_some() {
+            if conn.kind.is_some() {
                 return Err(format!(
                     "provider \"{name}\" in config.json clashes with a built-in name"
                 ));
             }
+            overrides.insert(
+                name.clone(),
+                Override {
+                    base_url: conn.base_url.filter(|u| !u.is_empty()),
+                    api_key_env: conn.api_key_env.filter(|v| !v.is_empty()),
+                },
+            );
             continue;
         }
         match conn.kind.as_deref() {
@@ -221,7 +247,7 @@ fn customs(providers: &BTreeMap<String, Value>) -> Result<BTreeMap<String, Custo
             },
         );
     }
-    Ok(out)
+    Ok((out, overrides))
 }
 
 #[cfg(test)]
@@ -298,13 +324,6 @@ mod tests {
         assert_eq!(cfg.api_key, "sk-ant");
         assert_eq!(cfg.base_url, "https://api.anthropic.com");
 
-        let mock = env(&[
-            ("ANTHROPIC_API_KEY", "x"),
-            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:8799"),
-        ]);
-        let cfg = resolve("anthropic/mock", &none(), &mock).unwrap();
-        assert_eq!(cfg.base_url, "http://127.0.0.1:8799");
-
         assert_eq!(
             resolve("gemini/gemini-3-pro", &none(), &env(&[])).unwrap_err(),
             "no API key for \"gemini\". Set GEMINI_API_KEY or add it to ~/.runes/auth.json"
@@ -346,11 +365,47 @@ mod tests {
     }
 
     #[test]
-    fn built_in_entries_hold_only_settings() {
+    fn a_built_in_can_be_moved_elsewhere_in_config() {
+        let p = providers(json!({
+            "anthropic": {"base_url": "http://127.0.0.1:8799"},
+            "gemini": {"base_url": "https://gateway.corp/gemini", "api_key_env": "CORP_GEMINI"}
+        }));
+        // A mock or local server: no key needed.
+        let cfg = resolve("anthropic/mock", &p, &env(&[])).unwrap();
+        assert_eq!(cfg.base_url, "http://127.0.0.1:8799");
+        assert_eq!(cfg.api_key, "");
+
+        // A gateway with its own key variable, checked before GEMINI_API_KEY.
+        let e = env(&[("CORP_GEMINI", "corp"), ("GEMINI_API_KEY", "g")]);
+        let cfg = resolve("gemini/gemini-3-pro", &p, &e).unwrap();
+        assert_eq!(cfg.base_url, "https://gateway.corp/gemini");
+        assert_eq!(cfg.api_key, "corp");
+
+        // RUNES_BASE_URL still wins for openai, as before 0.5.
+        let p = providers(json!({"openai": {"base_url": "http://from-config/v1"}}));
+        let e = env(&[("RUNES_BASE_URL", "http://from-env/v1")]);
+        assert_eq!(resolve("m", &p, &e).unwrap().base_url, "http://from-env/v1");
+        assert_eq!(
+            resolve("m", &p, &env(&[])).unwrap().base_url,
+            "http://from-config/v1"
+        );
+    }
+
+    #[test]
+    fn a_built_ins_own_key_variable_is_named_when_missing() {
+        let p = providers(json!({"anthropic": {"api_key_env": "CORP_KEY"}}));
+        assert_eq!(
+            resolve("anthropic/claude-x", &p, &env(&[])).unwrap_err(),
+            "no API key for \"anthropic\". Set CORP_KEY or add it to ~/.runes/auth.json"
+        );
+    }
+
+    #[test]
+    fn a_kind_on_a_built_in_is_a_clash() {
         let ok = providers(json!({"openai": {"compaction": {"keep_tokens": 1000}, "models": {}}}));
         assert!(resolve("gpt-4o-mini", &ok, &env(&[("OPENAI_API_KEY", "k")])).is_ok());
 
-        let clash = providers(json!({"openai": {"kind": "openai", "base_url": "http://x"}}));
+        let clash = providers(json!({"openai": {"kind": "openai"}}));
         assert_eq!(
             resolve("gpt-4o-mini", &clash, &env(&[("OPENAI_API_KEY", "k")])).unwrap_err(),
             "provider \"openai\" in config.json clashes with a built-in name"
