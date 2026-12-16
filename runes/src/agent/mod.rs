@@ -236,7 +236,7 @@ impl Agent {
                 tokio::select! {
                     biased;
                     _ = cancelled(&mut cancel) => None,
-                    r = provider::stream_chat(&self.cfg, &self.msgs, &specs, &mut on_text) => Some(r),
+                    r = provider::stream_chat(&self.host, &self.cfg, &self.msgs, &specs, &mut on_text) => Some(r),
                 }
             };
 

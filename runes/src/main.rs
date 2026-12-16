@@ -38,7 +38,21 @@ async fn main() -> Result<()> {
     let mut rpc = false;
     let mut ui_flag: Option<String> = None;
 
-    let mut args = std::env::args().skip(1);
+    let runes_dir = settings::runes_dir();
+    let mut args = std::env::args().skip(1).peekable();
+    if matches!(args.peek().map(String::as_str), Some("login" | "logout")) {
+        let action = args.next().unwrap();
+        let Some(name) = args
+            .next()
+            .filter(|n| !n.starts_with('-') && args.next().is_none())
+        else {
+            fail(&format!("usage: runes {action} <provider>"));
+        };
+        ext::auth::run(&runes_dir, &action, &name)
+            .await
+            .unwrap_or_else(|e| fail(&e.to_string()));
+        return Ok(());
+    }
     while let Some(arg) = args.next() {
         let mut value =
             || -> Result<String> { args.next().ok_or_else(|| anyhow!("{arg} needs a value")) };
@@ -57,7 +71,6 @@ async fn main() -> Result<()> {
         }
     }
 
-    let runes_dir = settings::runes_dir();
     let mode = if rpc {
         Mode::Rpc
     } else {
@@ -104,13 +117,22 @@ async fn main() -> Result<()> {
         std::env::var("RUNES_MODEL").ok(),
         config_model,
     );
-    let mut cfg = config::resolve(&spec, &providers, &config::Env::process(&runes_dir))
-        .unwrap_or_else(|e| fail(&e));
-    cfg.cache_models_in(runes_dir.join("cache").join("models.json"));
+    let extensions = settings::load(&config_path).unwrap_or_else(|e| fail(&e));
+    let mut cfg = config::resolve(
+        &spec,
+        &providers,
+        &config::Env::process(&runes_dir),
+        &extensions.0,
+    )
+    .unwrap_or_else(|e| fail(&e));
+    let cache_path = runes_dir.join("cache").join("models.json");
     cfg.cache_long = settings::load_cache(&config_path, &cfg.provider).unwrap_or_else(|e| fail(&e));
     // Look the model up now, in the background, so the first turn rarely waits on it.
-    let models = cfg.models.clone();
-    tokio::spawn(async move { models.get().await });
+    if cfg.kind != config::Kind::Extension {
+        cfg.cache_models_in(cache_path.clone());
+        let models = cfg.models.clone();
+        tokio::spawn(async move { models.get().await });
+    }
     let compaction = settings::load_compaction(&config_path, &cfg.provider, &cfg.model)
         .unwrap_or_else(|e| fail(&e));
 
@@ -146,7 +168,16 @@ async fn main() -> Result<()> {
         model: model.clone(),
     };
     // No config file: an empty host, nothing started.
-    let host = ext::Host::load(&runes_dir, ctx, event_tx);
+    let host = ext::Host::from_config(&runes_dir, ctx, event_tx, extensions);
+    if cfg.kind == config::Kind::Extension {
+        let slot = models::cache::Slot {
+            path: cache_path,
+            key: cfg.spec(),
+        };
+        cfg.models = models::Known::registered(host.clone(), slot);
+        let models = cfg.models.clone();
+        tokio::spawn(async move { models.get().await });
+    }
     let mut agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
     agent.enable_compaction(compaction);
     let transcript = agent.transcript();

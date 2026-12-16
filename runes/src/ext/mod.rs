@@ -4,8 +4,10 @@
 //! The engine talks to extensions only through `Host`. With no config file the host
 //! is empty and every call returns at once.
 
+pub mod auth;
 mod conn;
 mod hooks;
+mod provider;
 mod requests;
 mod spec;
 mod tools;
@@ -80,11 +82,20 @@ impl Host {
 
     /// Read `<runes_dir>/config.json` and start every enabled extension. Handshakes run
     /// in the background; `ready()` resolves once they have all finished or timed out.
+    #[cfg(test)]
     pub fn load(runes_dir: &Path, ctx: Ctx, events: mpsc::UnboundedSender<Event>) -> Arc<Host> {
-        let (cfgs, warnings) = match crate::settings::load(&runes_dir.join("config.json")) {
-            Ok(loaded) => loaded,
-            Err(e) => (Vec::new(), vec![format!("extensions not loaded: {e}")]),
-        };
+        let loaded = crate::settings::load(&runes_dir.join("config.json"))
+            .unwrap_or_else(|e| (Vec::new(), vec![format!("extensions not loaded: {e}")]));
+        Self::from_config(runes_dir, ctx, events, loaded)
+    }
+
+    /// Spawn exactly the entries used for provider routing before the UI started.
+    pub fn from_config(
+        runes_dir: &Path,
+        ctx: Ctx,
+        events: mpsc::UnboundedSender<Event>,
+        (cfgs, warnings): (Vec<crate::settings::ExtConfig>, Vec<String>),
+    ) -> Arc<Host> {
         for w in warnings {
             let _ = events.send(Event::Error(format!("config: {w}")));
         }
@@ -104,7 +115,7 @@ impl Host {
                     "extension {name}: {why}; disabled for this session"
                 )));
             });
-            let (ext, io) = Ext::spawn(cfg, &ctx.cwd, &logs, warn);
+            let (ext, io) = Ext::spawn(cfg, &ctx.cwd, Some(&logs), warn);
             exts.push(ext);
             pipes.push(io);
         }
@@ -302,7 +313,7 @@ async fn handshake(ext: &Ext, params: Value) {
         .request("initialize", params, HANDSHAKE_TIMEOUT, Wait::Handshake)
         .await
     {
-        Ok(reply) => match Spec::parse(&reply) {
+        Ok(reply) => match Spec::parse(&ext.name, &reply) {
             Ok((spec, warnings)) => {
                 for w in warnings {
                     ext.log(&w);

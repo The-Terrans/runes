@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use runes_protocol::provider::Registration;
 use serde_json::Value;
 
 /// What the extension asked for in its `initialize` reply.
@@ -11,6 +12,7 @@ pub struct Spec {
     pub block_on_timeout: HashSet<String>,
     pub commands: Vec<Value>,
     pub tools: Vec<Value>,
+    pub provider: Option<Registration>,
 }
 
 const EVENTS: &[&str] = &[
@@ -30,7 +32,7 @@ const EVENTS: &[&str] = &[
 
 impl Spec {
     /// Check an `initialize` reply. Unknown event names are returned as warnings.
-    pub fn parse(reply: &Value) -> Result<(Spec, Vec<String>), String> {
+    pub fn parse(name: &str, reply: &Value) -> Result<(Spec, Vec<String>), String> {
         match reply.get("protocol").and_then(Value::as_u64) {
             Some(1) => {}
             other => {
@@ -76,8 +78,16 @@ impl Spec {
                 .cloned()
                 .unwrap_or_default()
         };
+        let provider = match registration(name, reply) {
+            Ok(provider) => provider,
+            Err(why) => {
+                warnings.push(format!("provider {name}: {why}"));
+                None
+            }
+        };
         Ok((
             Spec {
+                provider,
                 events,
                 block_on_timeout,
                 commands: list("commands"),
@@ -86,4 +96,33 @@ impl Spec {
             warnings,
         ))
     }
+}
+
+fn registration(name: &str, reply: &Value) -> Result<Option<Registration>, &'static str> {
+    let Some(list) = reply.get("providers") else {
+        return Ok(None);
+    };
+    let entry = match list.as_array().map(Vec::as_slice) {
+        Some([]) => return Ok(None),
+        Some([entry]) => entry,
+        Some(_) => return Err("only one provider per extension is supported"),
+        None => return Err("expected a providers array"),
+    };
+    let provider: Registration =
+        serde_json::from_value(entry.clone()).map_err(|_| "invalid registration")?;
+    if provider.name != name || crate::config::built_in(name) {
+        return Err("expected the extension's own non-built-in name");
+    }
+    let mut ids = HashSet::new();
+    for model in provider.models.iter().flatten() {
+        if model.id.trim().is_empty()
+            || model.id.chars().any(char::is_control)
+            || !ids.insert(&model.id)
+            || model.info.context_tokens == Some(0)
+            || model.info.output_tokens == Some(0)
+        {
+            return Err("invalid or duplicate model");
+        }
+    }
+    Ok(Some(provider))
 }

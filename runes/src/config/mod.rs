@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::models::{cache::Slot, Known};
 
-pub use resolve::{resolve, Env, DEFAULT_MODEL, OPENAI_URL};
+pub use resolve::{built_in, resolve, Env, DEFAULT_MODEL, OPENAI_URL};
 
 /// The API format a provider speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub enum Kind {
     OpenAi,
     Anthropic,
     Gemini,
+    Extension,
 }
 
 pub struct Config {

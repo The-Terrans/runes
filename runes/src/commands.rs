@@ -26,6 +26,8 @@ pub fn valid_name(name: &str) -> bool {
 pub const HELP: &str = "runes — a small coding agent engine
 
 usage: runes [options]
+       runes login <provider>    sign in through a provider extension
+       runes logout <provider>   remove the local login
 
 runes draws nothing. It starts the UI set in ~/.runes/config.json
 (e.g. { \"ui\": [\"runes-tui\"] }), or talks JSON-RPC on stdin/stdout with --rpc.

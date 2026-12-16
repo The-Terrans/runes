@@ -11,35 +11,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+pub use runes_protocol::provider::{Info, Thinking};
 use tokio::sync::OnceCell;
 
 use crate::config::Kind;
 use cache::{Plan, Slot};
-
-/// What a models API said. Every field is optional: many APIs say little.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct Info {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<Thinking>,
-}
-
-/// How to ask the model to think.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Thinking {
-    /// Anthropic: the model decides how much.
-    Adaptive,
-    /// Anthropic: a token budget.
-    Budget,
-    /// Gemini: thinks by default; nothing to send.
-    Default,
-    None,
-}
 
 type Fetch = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Info, ()>> + Send>> + Send + Sync>;
 
@@ -70,10 +46,32 @@ impl Known {
                     Kind::OpenAi => openai::lookup(&url, &key, &model).await,
                     Kind::Anthropic => anthropic::lookup(&url, &key, &model).await,
                     Kind::Gemini => gemini::lookup(&url, &key, &model).await,
+                    Kind::Extension => Err(()), // Bound to the host after startup.
                 }
             })
         });
         Self::new(fetch, cache)
+    }
+
+    /// A live handshake supersedes the cache, even when the entry is fresh.
+    pub fn registered(host: Arc<crate::ext::Host>, slot: Slot) -> Self {
+        let fetch: Fetch = Arc::new(move || {
+            let (host, slot) = (host.clone(), slot.clone());
+            Box::pin(async move {
+                let (provider, model) = slot.key.split_once('/').ok_or(())?;
+                let registration = host.registration(provider).await;
+                let catalog = registration.and_then(|r| r.models.as_deref());
+                let info = catalog.and_then(|list| list.iter().find(|m| m.id == model));
+                let _ = cache::replace_catalog(
+                    &slot.path,
+                    provider,
+                    catalog.unwrap_or_default(),
+                    now(),
+                );
+                Ok(info.map(|m| m.info.clone()).unwrap_or_default())
+            })
+        });
+        Self::new(fetch, None)
     }
 
     fn new(fetch: Fetch, cache: Option<Slot>) -> Self {
@@ -102,7 +100,7 @@ impl Known {
         let Inner { fetch, cache, .. } = &*self.0;
         let now = now();
         if let Some(slot) = cache {
-            match cache::plan(cache::get(slot), now) {
+            match cache::plan(cache::get(slot).filter(|entry| entry.source == "api"), now) {
                 Plan::Use(info) => return info,
                 Plan::UseAndRefresh(info) => {
                     let (fetch, slot) = (fetch.clone(), slot.clone());

@@ -45,6 +45,10 @@ const BUILT_INS: [BuiltIn; 3] = [
     },
 ];
 
+pub fn built_in(name: &str) -> bool {
+    BUILT_INS.iter().any(|b| b.name == name)
+}
+
 /// Reads one environment variable.
 type Var = Box<dyn Fn(&str) -> Option<String>>;
 
@@ -121,13 +125,14 @@ pub fn resolve(
     spec: &str,
     providers: &BTreeMap<String, Value>,
     env: &Env,
+    extensions: &[crate::settings::ExtConfig],
 ) -> Result<Config, String> {
     // Gone in 0.5. Ignoring it would quietly send requests meant for a local server to
     // OpenAI instead.
     if env.get("RUNES_BASE_URL").is_some() {
         return Err(r#"RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: {"providers": {"openai": {"base_url": "..."}}}, then unset it"#.into());
     }
-    let (customs, overrides) = entries(providers)?;
+    let (customs, overrides) = entries(providers, extensions)?;
     let (name, model) = split(spec)?;
     let config = |kind, base_url: String, api_key: String| Config {
         provider: name.into(),
@@ -173,6 +178,11 @@ pub fn resolve(
         return Ok(config(Kind::OpenAi, c.base_url.clone(), key));
     }
 
+    if extensions.iter().any(|e| e.name == name) {
+        // The live registration is checked before sending any messages.
+        return Ok(config(Kind::Extension, String::new(), String::new()));
+    }
+
     let known: Vec<&str> = BUILT_INS
         .iter()
         .map(|b| b.name)
@@ -197,14 +207,16 @@ type Entries = (BTreeMap<String, Custom>, BTreeMap<String, Override>);
 
 /// Check every entry under `providers`, not only the one in use, so a broken config
 /// shows up at once. Returns the custom providers and the built-ins' overrides.
-fn entries(providers: &BTreeMap<String, Value>) -> Result<Entries, String> {
+fn entries(
+    providers: &BTreeMap<String, Value>,
+    extensions: &[crate::settings::ExtConfig],
+) -> Result<Entries, String> {
     let mut out = BTreeMap::new();
     let mut overrides = BTreeMap::new();
     for (name, value) in providers {
         let conn: Conn = serde_json::from_value(value.clone())
             .map_err(|e| format!("providers.{name} in config.json: {e}"))?;
-        let built_in = BUILT_INS.iter().any(|b| b.name == name);
-        if built_in {
+        if built_in(name) {
             if conn.kind.is_some() {
                 return Err(format!(
                     "provider \"{name}\" in config.json clashes with a built-in name"
@@ -217,6 +229,15 @@ fn entries(providers: &BTreeMap<String, Value>) -> Result<Entries, String> {
                     api_key_env: conn.api_key_env.filter(|v| !v.is_empty()),
                 },
             );
+            continue;
+        }
+        if extensions.iter().any(|e| &e.name == name) {
+            if conn.kind.is_some() || conn.base_url.is_some() || conn.api_key_env.is_some() {
+                return Err(format!(
+                    "provider {name:?} clashes with an enabled extension"
+                ));
+            }
+            // Extension providers may have per-model compaction settings, not API settings.
             continue;
         }
         match conn.kind.as_deref() {
@@ -254,6 +275,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn resolve(
+        spec: &str,
+        providers: &BTreeMap<String, Value>,
+        env: &Env,
+    ) -> Result<Config, String> {
+        super::resolve(spec, providers, env, &[])
+    }
 
     fn env(vars: &[(&str, &str)]) -> Env {
         let vars: BTreeMap<String, String> = vars

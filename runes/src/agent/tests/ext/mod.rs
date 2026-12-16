@@ -4,6 +4,7 @@
 mod delivery;
 mod fresh;
 mod hooks;
+mod providers;
 mod requests;
 mod turn_start;
 

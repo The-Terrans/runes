@@ -120,7 +120,7 @@ impl Agent {
         let reply = tokio::select! {
             biased;
             _ = cancelled(cancel) => return Err(Stop::Cancelled),
-            r = provider::stream_chat(&self.cfg, &request, &[], &mut quiet) => r,
+            r = provider::stream_chat(&self.host, &self.cfg, &request, &[], &mut quiet) => r,
         };
         let summary = reply.map_err(Stop::Failed)?.text;
         if summary.trim().is_empty() {

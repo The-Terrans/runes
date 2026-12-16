@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[path = "cli/providers.rs"]
+mod providers;
+
 struct Home(PathBuf);
 
 impl Home {
