@@ -14,6 +14,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch, Notify};
 
+mod stream;
+use stream::Pending;
+
 use super::now_ms;
 use super::spec::Spec;
 use crate::queue::{self, Queue};
@@ -71,7 +74,7 @@ pub struct Ext {
     state: AtomicU8,
     queue: Mutex<Queue>,
     wake: Notify,
-    pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
+    pending: Mutex<HashMap<u64, Pending>>,
     next_id: AtomicU64,
     timeouts: AtomicU32,
     bad_lines: AtomicU32,
@@ -89,14 +92,17 @@ impl Ext {
     pub fn spawn(
         cfg: &ExtConfig,
         cwd: &Path,
-        logs: &Path,
+        logs: Option<&Path>,
         on_disable: Box<dyn Fn(&str) + Send + Sync>,
     ) -> (Arc<Ext>, Option<(ChildStdin, ChildStdout)>) {
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs.join(format!("{}.log", cfg.name)))
-            .ok();
+        // Auth-only children have no log: even malformed stdout or stderr can contain secrets.
+        let log = logs.and_then(|dir| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("{}.log", cfg.name)))
+                .ok()
+        });
         let stderr = log
             .as_ref()
             .and_then(|f| f.try_clone().ok())
@@ -235,7 +241,7 @@ impl Ext {
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, mut rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending.lock().unwrap().insert(id, Pending::Single(tx));
         // Runs on timeout and when the caller gives up (the future is dropped).
         // A reply arriving after that is an unknown id.
         let _forget = Forget {
@@ -334,6 +340,9 @@ impl Ext {
         let msg = match serde_json::from_str::<Value>(line) {
             Ok(v @ Value::Object(_)) => v,
             _ => {
+                if self.fail_malformed_stream() {
+                    return;
+                }
                 self.log(&format!("invalid JSON on stdout, ignored: {line}"));
                 if self.bad_lines.fetch_add(1, Ordering::SeqCst) + 1 >= MAX_BAD_LINES {
                     self.disable(&format!("{MAX_BAD_LINES} invalid lines on stdout"));
@@ -343,19 +352,33 @@ impl Ext {
         };
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
             let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+            if method.starts_with("provider/") {
+                let valid = msg.get("id").is_none() && msg["jsonrpc"] == "2.0";
+                self.stream_event(method, params, valid);
+                return;
+            }
             on_request(msg.get("id").cloned(), method.to_string(), params);
             return;
         }
         let Some(id) = msg.get("id").and_then(Value::as_u64) else {
-            self.log(&format!(
-                "message with neither method nor id, ignored: {line}"
-            ));
+            if !self.fail_malformed_stream() {
+                self.log(&format!(
+                    "message with neither method nor id, ignored: {line}"
+                ));
+            }
             return;
         };
         let Some(tx) = self.pending.lock().unwrap().remove(&id) else {
             self.log(&format!("reply with unknown id {id}, ignored"));
             return;
         };
+        if matches!(&tx, Pending::Stream(_))
+            && (msg["jsonrpc"] != "2.0"
+                || msg.get("result").is_some() == msg.get("error").is_some())
+        {
+            tx.finish(Err("malformed provider reply".into()));
+            return;
+        }
         let result = match msg.get("error") {
             Some(e) => Err(e
                 .get("message")
@@ -363,7 +386,7 @@ impl Ext {
                 .map_or_else(|| e.to_string(), String::from)),
             None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
         };
-        let _ = tx.send(result);
+        tx.finish(result);
     }
 
     /// stdout closed. Unexpected unless we were shutting down or had disabled it.

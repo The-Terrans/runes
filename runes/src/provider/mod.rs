@@ -10,7 +10,7 @@ use std::borrow::Cow;
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{Config, Kind};
@@ -35,23 +35,7 @@ pub struct FnDef {
 
 // -------------------------------------------------------------------- usage
 
-/// The provider's token count for one request: what it read, and what it wrote.
-/// Every provider reports `prompt_tokens` as everything it read, cached or not, so
-/// compaction sees the same size whichever provider ran.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct Usage {
-    #[serde(default)]
-    pub prompt_tokens: u64,
-    #[serde(default)]
-    pub completion_tokens: u64,
-}
-
-impl Usage {
-    /// The size of the conversation up to and including the reply.
-    pub fn total(&self) -> u64 {
-        self.prompt_tokens + self.completion_tokens
-    }
-}
+pub use runes_protocol::provider::Usage;
 
 /// One finished model reply.
 pub struct Reply {
@@ -73,6 +57,7 @@ pub struct Reply {
 /// Open one streamed completion, passing each text delta to `on_text` as it arrives.
 /// Returns the assistant's text, any tool calls it requested, and the token count.
 pub async fn stream_chat(
+    host: &crate::ext::Host,
     cfg: &Config,
     msgs: &[Msg],
     tools: &[ToolDef],
@@ -83,6 +68,10 @@ pub async fn stream_chat(
         Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, on_text).await,
         Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, on_text).await,
         Kind::Gemini => gemini::stream_chat(cfg, &msgs, tools, on_text).await,
+        Kind::Extension => {
+            host.stream_provider(&cfg.provider, &cfg.model, &msgs, tools, on_text)
+                .await
+        }
     }
 }
 

@@ -14,7 +14,7 @@ pub const FRESH_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// `api` for the provider's models API.
+    /// `api` for a models API or `extension:<name>` for a registered catalog.
     pub source: String,
     /// Unix seconds.
     pub fetched_at: u64,
@@ -63,6 +63,33 @@ pub fn put(slot: &Slot, info: &Info, now: u64) -> std::io::Result<()> {
         },
     );
     write(&slot.path, &all)
+}
+
+/// Replace one registration, including removal of obsolete models after a failed handshake.
+pub fn replace_catalog(
+    path: &Path,
+    provider: &str,
+    models: &[runes_protocol::provider::Model],
+    now: u64,
+) -> std::io::Result<()> {
+    let mut all = read(path);
+    let source = format!("extension:{provider}");
+    let before = all.len();
+    all.retain(|_, entry| entry.source != source);
+    if models.is_empty() && before == all.len() {
+        return Ok(());
+    }
+    for model in models {
+        all.insert(
+            format!("{provider}/{}", model.id),
+            Entry {
+                source: source.clone(),
+                fetched_at: now,
+                info: model.info.clone(),
+            },
+        );
+    }
+    write(path, &all)
 }
 
 /// Drop the entry for `slot`, keeping every other one.
