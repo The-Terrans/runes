@@ -61,6 +61,10 @@ Writing these down so they stop eating weekends:
    truncated with a pointer to the rest.
 7. **The session log is the source of truth.** Append-only JSONL. A UI that connects late gets it
    as a snapshot, then live events.
+8. **History only grows.** Nothing already sent to the model is changed or removed: not the system
+   prompt, not earlier messages. Extensions only add forward. This keeps the provider's prompt cache
+   valid on every request. The only exceptions happen under strict conditions: compaction, which
+   must rewrite to fit the window, and changes made once the cache has already expired.
 
 ## Three parts
 
@@ -123,7 +127,7 @@ which is what lets one UI replace another.
 | Event | Waits for an answer? | Extension can |
 |---|---|---|
 | `session_start` / `session_end` | no | set up / clean up |
-| `turn_start` | yes | add text to the model's instructions |
+| `turn_start` | yes | add a `message` in front of the prompt, or block the turn (0.5) |
 | `turn_end` | no | react, e.g. send a notification |
 | `tool_call` | yes | allow, block, or change the args |
 | `tool_result` | yes | replace the output |
@@ -152,7 +156,9 @@ which is what lets one UI replace another.
 - [x] **0.4** — compaction when the transcript passes a token budget
       (see [docs/0.4-COMPACTION_DESIGN.md](docs/0.4-COMPACTION_DESIGN.md))
 - [ ] **0.5** — providers and auth: Anthropic and Gemini built in, one API key per provider
-      (env var or `~/.runes/auth.json`), models picked as `provider/model`
+      (env var or `~/.runes/auth.json`), models picked as `provider/model`, prompt caching;
+      `turn_start` can block a turn and adds a `message` instead of system-prompt `context`;
+      extensions set fixed `instructions` in `initialize`
       (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
 - [ ] **0.6** — subscription login (Claude or ChatGPT subscription through the browser) and
       provider extensions (an extension registers a provider in `initialize`)
