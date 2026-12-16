@@ -170,12 +170,40 @@ put in `extra`:
 | API | Field kept in `extra` |
 |---|---|
 | Gemini | `thoughtSignature`, on any part (text or tool call) |
-| Anthropic | `signature` on thinking blocks (once thinking is designed) |
+| Anthropic | Whole thinking blocks, with their `signature` (see [Thinking](#thinking)) |
 | OpenAI-compatible | none |
 
 A future API with a different shape only changes its own provider code, not the log format.
 
 Gemini may omit tool call IDs, so its provider makes them up (`<name>_<n>`), the same way Pi does.
+
+## Thinking
+
+Thinking is always on for models that support it, and off for the rest. There is no setting for it
+in 0.5.
+
+Whether a model supports it comes from the models API, in the same startup call that reads the
+context window. No model list is needed.
+
+| Provider | Models API says | runes sends |
+|---|---|---|
+| Anthropic | `capabilities.thinking.types.adaptive.supported` | `"thinking": {"type": "adaptive"}` (the model picks how much) |
+| Anthropic | only `types.enabled.supported` | `"thinking": {"type": "enabled", "budget_tokens": 8192}` |
+| Anthropic | neither, or `thinking.supported` is false | nothing |
+| Gemini | `thinking: true` | nothing: these models think by default, at their own level |
+| Gemini | `thinking: false` | nothing |
+| OpenAI-compatible | — | nothing |
+
+- No effort or level is sent, so each model uses its own default.
+- The Anthropic budget must be below the output limit. If the limit is under 9216, the budget is
+  the limit minus 1024. If that leaves less than 1024, thinking is off for that model.
+- If the models API can't be reached, runes doesn't know, so it sends nothing and prints a
+  `notice`.
+- Thinking text isn't shown in UIs in 0.5. Anthropic thinking blocks are still kept, whole, in the
+  message's `extra`, because Anthropic needs them sent back while a turn runs tools. They follow
+  the `extra` rule above, so another model never gets them.
+- A few Gemini models think only when asked (`gemini-2.5-flash-lite`). They stay off, because
+  runes sends no level.
 
 ## Open questions
 
@@ -183,11 +211,9 @@ Gemini may omit tool call IDs, so its provider makes them up (`<name>_<n>`), the
    that a UI can send. Not designed yet.
 2. **Subscription login**: which milestone, and which providers first.
 3. **Provider extensions** for rarely used APIs: when the need appears.
-4. **Thinking**: off, on, or per model. Anthropic and Gemini each have more than one request format
-   for it, chosen per model. Pi defaults to on (`medium`).
-5. **Anthropic prompt caching**: Pi turns it on by default (5 minutes, 1 hour optional) and caches
+4. **Anthropic prompt caching**: Pi turns it on by default (5 minutes, 1 hour optional) and caches
    the system prompt, the last tool, and the last user message.
-6. **Output token limit**: Anthropic requires one on every request. Pi takes it from a built-in
+5. **Output token limit**: Anthropic requires one on every request. Pi takes it from a built-in
    model list (16384 for unknown models) and lowers it to fit the context window.
-7. **Models API or a built-in model list**: 4 and 6 depend on whether Anthropic's and Gemini's
-   models APIs report each model's output limit and thinking format. Not checked yet.
+6. **Models API or a built-in model list**: both models APIs report the output limit (Anthropic
+   `max_tokens`, Gemini `outputTokenLimit`), so 5 can use them. Not decided yet.
