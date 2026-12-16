@@ -18,6 +18,7 @@ struct File {
     extensions: Vec<ExtConfig>,
     ui: Option<Vec<String>>,
     model: Option<String>,
+    cache: Option<Value>,
     compaction: Option<Value>,
     providers: Option<BTreeMap<String, Value>>,
 }
@@ -96,6 +97,30 @@ pub fn load_models(path: &Path) -> Result<(Option<String>, BTreeMap<String, Valu
         ),
         None => (None, BTreeMap::new()),
     })
+}
+
+/// The `cache` setting for `provider`: its own entry's, else the top-level one. True for
+/// `"long"`, false for `"default"` or unset.
+pub fn load_cache(path: &Path, provider: &str) -> Result<bool, String> {
+    let Some(file) = read(path)? else {
+        return Ok(false);
+    };
+    let own = file
+        .providers
+        .as_ref()
+        .and_then(|p| p.get(provider))
+        .and_then(|e| e.get("cache"))
+        .map(|v| (format!("providers.{provider}.cache"), v));
+    let top = file.cache.as_ref().map(|v| ("cache".to_string(), v));
+    match own.or(top) {
+        None => Ok(false),
+        Some((_, v)) if v == "default" => Ok(false),
+        Some((_, v)) if v == "long" => Ok(true),
+        Some((at, _)) => Err(format!(
+            "{}: {at} must be \"default\" or \"long\"",
+            path.display()
+        )),
+    }
 }
 
 /// Compaction settings for `provider`/`model`. Defaults if the file is missing.
@@ -246,5 +271,24 @@ mod tests {
     fn missing_file_means_no_extensions() {
         let (exts, warnings) = load(Path::new("/nonexistent/runes/config.json")).unwrap();
         assert!(exts.is_empty() && warnings.is_empty());
+    }
+
+    #[test]
+    fn the_cache_setting_comes_from_the_provider_then_the_top_level() {
+        let dir = std::env::temp_dir().join(format!("runes-settings-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let with = |body: &str| {
+            std::fs::write(&path, body).unwrap();
+            path.clone()
+        };
+        assert!(!load_cache(Path::new("/nonexistent/runes/config.json"), "openai").unwrap());
+        let p = with(r#"{"cache": "long", "providers": {"openai": {"cache": "default"}}}"#);
+        assert!(load_cache(&p, "anthropic").unwrap());
+        assert!(!load_cache(&p, "openai").unwrap());
+        let p = with(r#"{"providers": {"anthropic": {"cache": "forever"}}}"#);
+        assert!(load_cache(&p, "anthropic")
+            .unwrap_err()
+            .ends_with(r#"providers.anthropic.cache must be "default" or "long""#));
     }
 }

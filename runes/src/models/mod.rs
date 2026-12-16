@@ -1,6 +1,7 @@
 //! What runes knows about the model in use: its limits and how it thinks. Comes from the
 //! [cache](cache) when fresh enough, else from the provider's models API.
 
+mod anthropic;
 pub mod cache;
 mod openai;
 
@@ -66,8 +67,9 @@ impl Known {
             Box::pin(async move {
                 match kind {
                     Kind::OpenAi => openai::lookup(&url, &key, &model).await,
-                    // Their models APIs arrive with their providers.
-                    Kind::Anthropic | Kind::Gemini => Err(()),
+                    Kind::Anthropic => anthropic::lookup(&url, &key, &model).await,
+                    // Gemini's models API arrives with its provider.
+                    Kind::Gemini => Err(()),
                 }
             })
         });
@@ -86,6 +88,14 @@ impl Known {
     /// Empty when nothing is known.
     pub async fn get(&self) -> Info {
         self.0.info.get_or_init(|| self.load()).await.clone()
+    }
+
+    /// Drop the model's cache entry, so the next run asks the models API again. For a
+    /// request the provider rejected over the limits or thinking settings.
+    pub fn forget(&self) {
+        if let Some(slot) = &self.0.cache {
+            let _ = cache::remove(slot);
+        }
     }
 
     async fn load(&self) -> Info {
@@ -201,6 +211,21 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "never refreshed");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn forget_drops_only_this_models_entry() {
+        let s = slot("forget");
+        let other = Slot {
+            key: "openai/other".into(),
+            ..s.clone()
+        };
+        cache::put(&s, &info(1), now()).unwrap();
+        cache::put(&other, &info(2), now()).unwrap();
+        let (fetch, _) = counting(Ok(info(3)));
+        Known::new(fetch, Some(s.clone())).forget();
+        assert_eq!(cache::get(&s), None);
+        assert_eq!(cache::get(&other).unwrap().info, info(2));
     }
 
     #[tokio::test]

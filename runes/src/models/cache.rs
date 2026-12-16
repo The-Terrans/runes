@@ -65,6 +65,15 @@ pub fn put(slot: &Slot, info: &Info, now: u64) -> std::io::Result<()> {
     write(&slot.path, &all)
 }
 
+/// Drop the entry for `slot`, keeping every other one.
+pub fn remove(slot: &Slot) -> std::io::Result<()> {
+    let mut all = read(&slot.path);
+    if all.remove(&slot.key).is_none() {
+        return Ok(());
+    }
+    write(&slot.path, &all)
+}
+
 /// A missing or broken file reads as empty: it is only a cache.
 fn read(path: &Path) -> BTreeMap<String, Entry> {
     std::fs::read(path)

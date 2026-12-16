@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Minimal OpenAI-compatible mock for trying runes without an API key.
+"""Minimal mock provider for trying runes without an API key. It speaks both
+OpenAI-compatible chat completions and Anthropic's Messages API:
+
+    python3 scripts/mock_provider.py
+    RUNES_BASE_URL=http://127.0.0.1:8799/v1 runes -m mock
+    ANTHROPIC_BASE_URL=http://127.0.0.1:8799 ANTHROPIC_API_KEY=x runes -m anthropic/mock
 
 Reply depends on the last message:
 - a tool result         -> a short text answer about it
@@ -10,24 +15,61 @@ Reply depends on the last message:
 
 Every reply ends with a token count (`usage`), about 4 characters per token. A message
 containing "big" adds 35,000 tokens until the conversation has been compacted, so with
-the 40,000-token window from `GET /v1/models`, a turn after a "big" prompt compacts.
+the 40,000-token window from the models API, a turn after a "big" prompt compacts.
+
+In Anthropic mode, replies start with a thinking block signed "mock-signature", and a
+request that sends a thinking block back with any other signature gets HTTP 400, the
+way Anthropic rejects thinking from another model.
 """
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CONTEXT_TOKENS = 40_000
+OUTPUT_TOKENS = 8_192
 BIG = 35_000
 SUMMARY_HEADER = "[Summary of the earlier conversation"
+SIGNATURE = "mock-signature"
 
 
 def count(messages):
-    text = [m.get("content") or "" for m in messages]
-    tokens = sum(len(json.dumps(m)) for m in messages) // 4
-    compacted = any(t.startswith(SUMMARY_HEADER) for t in text)
+    text = [json.dumps(m) for m in messages]
+    tokens = sum(len(t) for t in text) // 4
+    compacted = any(SUMMARY_HEADER in t for t in text)
     if not compacted and any("big" in t for t in text):
         tokens += BIG
     return tokens
+
+
+def plain(content):
+    """A message's text, whether a string (OpenAI) or a list of blocks (Anthropic)."""
+    if isinstance(content, str):
+        return content
+    parts = []
+    for b in content or []:
+        if b.get("type") == "text":
+            parts.append(b["text"])
+        elif b.get("type") == "tool_result":
+            parts.append(plain(b.get("content")))
+    return "\n".join(parts)
+
+
+def decide(system, last_role, content):
+    """("say", text, delay) or ("call", tool, args, json fragments)."""
+    if system.startswith("You are summarising"):
+        return ("say", "The user tried runes against the mock provider; it read Cargo.toml.", 0.0)
+    if last_role == "tool" and content.startswith("Blocked"):
+        return ("say", f"The tool was blocked: {content}", 0.0)
+    if last_role == "tool" and 'name = "runes"' not in content:
+        return ("say", f"Tool said: {content.strip()[:200]}", 0.0)
+    if last_role == "tool":
+        return ("say", "Tool said the package is runes. Done.", 0.0)
+    if content.startswith("bash:"):
+        args = json.dumps({"command": content[len("bash:"):].strip()})
+        return ("call", "bash", [args])
+    if "slow" in content:
+        return ("say", " ".join(f"word{i}" for i in range(1, 61)), 0.2)
+    return ("call", "read", ['{"path":', '"Cargo.toml"}'])
 
 
 class H(BaseHTTPRequestHandler):
@@ -36,70 +78,125 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
-        if not self.path.endswith("/models"):
-            self.send_error(404)
-            return
-        ids = ["gpt-4o-mini", "mock"]
-        data = json.dumps({"data": [{"id": i, "context_length": CONTEXT_TOKENS} for i in ids]})
-        self.send_response(200)
+    def json_reply(self, status, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data.encode())
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.endswith("/models"):
+            ids = ["gpt-4o-mini", "mock"]
+            self.json_reply(200, {"data": [{"id": i, "context_length": CONTEXT_TOKENS} for i in ids]})
+        elif "/v1/models/" in self.path:
+            self.json_reply(200, {
+                "type": "model", "id": self.path.rsplit("/", 1)[-1],
+                "max_input_tokens": CONTEXT_TOKENS, "max_tokens": OUTPUT_TOKENS,
+                "capabilities": {"thinking": {"supported": True, "types": {"adaptive": {"supported": True}}}},
+            })
+        else:
+            self.send_error(404)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        messages = body["messages"]
-        last = messages[-1]
-        written = []
+        if self.path.endswith("/v1/messages"):
+            self.anthropic(body)
+        else:
+            self.openai(body)
+        self.close_connection = True
+
+    def stream(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
 
-        def send(obj):
-            self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
-            self.wfile.flush()
+    def send(self, obj, event=None):
+        head = f"event: {event}\n".encode() if event else b""
+        self.wfile.write(head + b"data: " + json.dumps(obj).encode() + b"\n\n")
+        self.wfile.flush()
 
-        def say(text, delay=0.0):
-            written.append(text)
-            for word in text.split(" "):
-                send({"choices": [{"delta": {"content": word + " "}}]})
-                time.sleep(delay)
-
+    def openai(self, body):
+        messages = body["messages"]
+        last = messages[-1]
+        action = decide(messages[0].get("content") or "", last.get("role"), last.get("content") or "")
+        self.stream()
+        written = []
         try:
-            content = last.get("content") or ""
-            system = messages[0].get("content") or ""
-            if system.startswith("You are summarising"):
-                say("The user tried runes against the mock provider; it read Cargo.toml.")
-            elif last.get("role") == "tool" and content.startswith("Blocked"):
-                say(f"The tool was blocked: {content}")
-            elif last.get("role") == "tool" and 'name = "runes"' not in content:
-                say(f"Tool said: {content.strip()[:200]}")
-            elif last.get("role") == "tool":
-                say("Tool said the package is runes. Done.")
-            elif content.startswith("bash:"):
-                args = json.dumps({"command": content[len("bash:"):].strip()})
-                send({"choices": [{"delta": {"tool_calls": [
-                    {"index": 0, "id": "call_b", "function": {"name": "bash", "arguments": args}}]}}]})
-            elif "slow" in content:
-                say(" ".join(f"word{i}" for i in range(1, 61)), delay=0.2)
+            if action[0] == "say":
+                _, text, delay = action
+                written.append(text)
+                for word in text.split(" "):
+                    self.send({"choices": [{"delta": {"content": word + " "}}]})
+                    time.sleep(delay)
             else:
-                for frag in ['{"path":', '"Cargo.toml"}']:
-                    send({"choices": [{"delta": {"tool_calls": [
-                        {"index": 0, "id": "call_a", "function": {"name": "read", "arguments": frag}}]}}]})
+                _, tool, frags = action
+                for frag in frags:
+                    self.send({"choices": [{"delta": {"tool_calls": [
+                        {"index": 0, "id": f"call_{tool}", "function": {"name": tool, "arguments": frag}}]}}]})
             if body.get("stream_options", {}).get("include_usage"):
                 prompt = count(messages)
                 done = sum(len(w) for w in written) // 4 + 10
-                send({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": done,
-                                               "total_tokens": prompt + done}})
+                self.send({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": done,
+                                                    "total_tokens": prompt + done}})
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass  # the client cancelled mid-stream
-        self.close_connection = True
+
+    def anthropic(self, body):
+        messages = body["messages"]
+        for m in messages:
+            for b in m["content"] if isinstance(m["content"], list) else []:
+                if b.get("type") == "thinking" and b.get("signature") != SIGNATURE:
+                    self.json_reply(400, {"type": "error", "error": {
+                        "type": "invalid_request_error", "message": "Invalid signature in thinking block"}})
+                    return
+        last = messages[-1]
+        blocks = last["content"] if isinstance(last["content"], list) else []
+        role = "tool" if any(b.get("type") == "tool_result" for b in blocks) else last["role"]
+        system = plain(body.get("system") or [])
+        action = decide(system, role, plain(last["content"]))
+        prompt = count(messages) + len(system) // 4
+        self.stream()
+        try:
+            self.send({"type": "message_start", "message": {"usage": {
+                "input_tokens": prompt // 10, "cache_read_input_tokens": prompt - prompt // 10,
+                "cache_creation_input_tokens": 0, "output_tokens": 1}}}, "message_start")
+            index = 0
+            if body.get("thinking"):
+                self.send({"type": "content_block_start", "index": 0,
+                           "content_block": {"type": "thinking", "thinking": ""}}, "content_block_start")
+                self.send({"type": "content_block_delta", "index": 0,
+                           "delta": {"type": "signature_delta", "signature": SIGNATURE}}, "content_block_delta")
+                self.send({"type": "content_block_stop", "index": 0}, "content_block_stop")
+                index = 1
+            if action[0] == "say":
+                _, text, delay = action
+                self.send({"type": "content_block_start", "index": index,
+                           "content_block": {"type": "text", "text": ""}}, "content_block_start")
+                for word in text.split(" "):
+                    self.send({"type": "content_block_delta", "index": index,
+                               "delta": {"type": "text_delta", "text": word + " "}}, "content_block_delta")
+                    time.sleep(delay)
+                stop, done = "end_turn", len(text) // 4 + 10
+            else:
+                _, tool, frags = action
+                self.send({"type": "content_block_start", "index": index, "content_block": {
+                    "type": "tool_use", "id": f"toolu_{tool}", "name": tool, "input": {}}}, "content_block_start")
+                for frag in frags:
+                    self.send({"type": "content_block_delta", "index": index,
+                               "delta": {"type": "input_json_delta", "partial_json": frag}}, "content_block_delta")
+                stop, done = "tool_use", 10
+            self.send({"type": "content_block_stop", "index": index}, "content_block_stop")
+            self.send({"type": "message_delta", "delta": {"stop_reason": stop},
+                       "usage": {"output_tokens": done}}, "message_delta")
+            self.send({"type": "message_stop"}, "message_stop")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 ThreadingHTTPServer(("127.0.0.1", 8799), H).serve_forever()

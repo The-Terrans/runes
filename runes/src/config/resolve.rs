@@ -13,13 +13,15 @@ use crate::models::Known;
 /// Used when neither `-m`, `RUNES_MODEL`, the resumed session, nor config.json names one.
 pub const DEFAULT_MODEL: &str = "openai/gpt-4o-mini";
 
-const OPENAI_URL: &str = "https://api.openai.com/v1";
+/// OpenAI's own API, the `openai` provider's default.
+pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 
 struct BuiltIn {
     name: &'static str,
     kind: Kind,
     url: &'static str,
-    /// Overrides `url`, for the `openai` provider only: today's `RUNES_BASE_URL`.
+    /// Overrides `url`: `RUNES_BASE_URL` for `openai` (as before 0.5), and
+    /// `ANTHROPIC_BASE_URL` (as Anthropic's SDKs read it), e.g. for a local mock.
     url_var: Option<&'static str>,
     /// Checked in order before auth.json. The last one is named in errors.
     key_vars: &'static [&'static str],
@@ -37,7 +39,7 @@ const BUILT_INS: [BuiltIn; 3] = [
         name: "anthropic",
         kind: Kind::Anthropic,
         url: "https://api.anthropic.com",
-        url_var: None,
+        url_var: Some("ANTHROPIC_BASE_URL"),
         key_vars: &["ANTHROPIC_API_KEY"],
     },
     BuiltIn {
@@ -125,6 +127,8 @@ pub fn resolve(
         api_key,
         model: model.into(),
         no_stream_options: AtomicBool::new(false),
+        cache_long: false,
+        warned_output_limit: AtomicBool::new(false),
     };
 
     if let Some(b) = BUILT_INS.iter().find(|b| b.name == name) {
@@ -289,6 +293,14 @@ mod tests {
         let cfg = resolve("anthropic/claude-sonnet-5-5", &none(), &e).unwrap();
         assert_eq!(cfg.kind, Kind::Anthropic);
         assert_eq!(cfg.api_key, "sk-ant");
+        assert_eq!(cfg.base_url, "https://api.anthropic.com");
+
+        let mock = env(&[
+            ("ANTHROPIC_API_KEY", "x"),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:8799"),
+        ]);
+        let cfg = resolve("anthropic/mock", &none(), &mock).unwrap();
+        assert_eq!(cfg.base_url, "http://127.0.0.1:8799");
 
         assert_eq!(
             resolve("gemini/gemini-3-pro", &none(), &env(&[])).unwrap_err(),
