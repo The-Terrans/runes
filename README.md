@@ -81,13 +81,28 @@ An extension is any program that speaks newline-delimited JSON-RPC on stdin/stdo
 }
 ```
 
-- `guard.py` blocks bash commands containing `rm -rf`, and blocks too if it ever hangs.
+- `guard.py` tells the model not to use `rm -rf` and blocks bash calls containing it.
 - `notify_done.py` runs `notify-send` when a turn ends or a question is waiting.
+- Optional: [work_hours.py](examples/extensions/work_hours.py) adds the local time to each prompt
+  and blocks turns outside 09:00–17:00. Its config is in the script.
 
-Extensions can block or rewrite tool calls, replace tool output, add instructions to a turn, add
-tools and `/commands`, and ask you yes/no or pick-one questions (`y`/`n`, `↑`/`↓` + `Enter`, `Esc`).
-Their stderr goes to `~/.runes/logs/<name>.log`. One that crashes, hangs, or stops reading is
-disabled with one warning line, and the turn carries on. Protocol: [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md).
+Extensions can also rewrite tool calls, replace tool output, add tools and `/commands`, and ask
+you yes/no or pick-one questions (`y`/`n`, `↑`/`↓` + `Enter`, `Esc`). Their stderr goes to
+`~/.runes/logs/<name>.log`.
+
+#### Before a turn (0.5)
+
+The [`turn_start` hook](docs/0.2-EXTENSION_DESIGN.md#turn_start-05) replaces `context` with three
+reply fields. Each extension sees the original prompt, even when another adds text.
+
+| Reply | Effect |
+|---|---|
+| `system` | Set the extension's own instructions, or remove them with `""`. Only allowed when `fresh` is `session_start` (including after `/clear`) or `compacted`. Otherwise runes ignores it with a notice. |
+| `message` | Add text before the prompt, tagged with the extension name. Saved with the prompt in config order. |
+| `block` | Stop the turn with a reason. No prompt or extension changes are saved. A timeout with `on_timeout: {"turn_start": "block"}` does the same. |
+
+On ordinary turns `fresh` is `null`. Resuming restores system sections in saved order even if
+config changed, so the model sees the same conversation prefix.
 
 ### Compaction
 
@@ -177,7 +192,7 @@ runes/                 the engine binary
   tests/cli.rs         the binary: finding the UI, --rpc, launching a UI
 runes-tui/             the terminal UI binary: socket client, app state, input editor, drawing
 runes-protocol/        message types and JSON-RPC framing shared by both (no I/O, no tokio)
-examples/extensions/   guard.py, notify_done.py
+examples/extensions/   guard.py, notify_done.py, work_hours.py
 ```
 
 The agent runs in its own task and never prints. Its events go to the UI server, which sends them

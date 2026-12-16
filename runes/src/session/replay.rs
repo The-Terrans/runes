@@ -13,6 +13,8 @@ pub struct History {
     /// The meta line's model: `provider/model`, or a bare name from before 0.5.
     pub model: Option<String>,
     pub msgs: Vec<Msg>,
+    /// Extension names and system text in the order last sent, independent of config.
+    pub sections: Vec<(String, String)>,
     /// The provider's count for each assistant message in `msgs`, in order.
     pub usages: Vec<Option<Usage>>,
     /// The newest count. `None` before any, or right after a compaction.
@@ -42,6 +44,17 @@ pub fn parse(raw: &str) -> History {
         match v["type"].as_str() {
             Some("meta") => h.model = v["model"].as_str().map(String::from),
             Some("message") => message(&mut h, &v),
+            Some("system_section") => {
+                if let (Some(name), Some(text)) = (v["from"].as_str(), v["text"].as_str()) {
+                    super::set_section(&mut h.sections, name, text);
+                }
+            }
+            Some("clear") => {
+                h.msgs.clear();
+                h.sections.clear();
+                h.usages.clear();
+                h.last_usage = None;
+            }
             Some("compaction") => compaction(&mut h, &v),
             Some("context_window") => window(&mut h, &v),
             _ => {}
