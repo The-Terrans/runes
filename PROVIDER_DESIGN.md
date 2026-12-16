@@ -141,9 +141,53 @@ Everything after that is shared: the agent loop, tools, cancellation, events, th
 session log keeps today's provider-neutral message format, so a session started with one provider
 can be resumed with another.
 
+## Provider-only data in the session log
+
+Some models attach a sealed note to their reply: their reasoning, encrypted so only they can read
+it. They expect it back on the next request. Gemini 3 rejects a request (HTTP 400) when a tool call
+from earlier in the conversation comes without its note. Anthropic does the same for thinking blocks.
+
+1. Each assistant message records the `provider` and `model` that wrote it.
+2. Whatever a provider needs sent back is stored as raw JSON in an `extra` field: on the message
+   for notes on text, on each tool call for notes on tool calls.
+3. runes core never reads `extra`, it only copies it. Only the provider that wrote it reads it.
+4. On each request, `extra` is sent back only if the message's `provider` and `model` both match
+   the current ones. Otherwise it is dropped, and the text and tool calls are sent as usual.
+5. Messages without `extra` (older logs, Gemini 2.5, OpenAI-compatible servers) are sent as
+   today.
+
+Example, after Gemini 3 asks to read a file:
+
+```json
+{"role":"assistant","provider":"gemini","model":"gemini-3-pro",
+ "tool_calls":[{"id":"call_1","name":"read","arguments":"{\"path\":\"README.md\"}",
+                "extra":{"thoughtSignature":"CsYBAY89a1+..."}}]}
+```
+
+No model list is needed: runes keeps whatever arrives. Each provider knows which of its fields to
+put in `extra`:
+
+| API | Field kept in `extra` |
+|---|---|
+| Gemini | `thoughtSignature`, on any part (text or tool call) |
+| Anthropic | `signature` on thinking blocks (once thinking is designed) |
+| OpenAI-compatible | none |
+
+A future API with a different shape only changes its own provider code, not the log format.
+
+Gemini may omit tool call IDs, so its provider makes them up (`<name>_<n>`), the same way Pi does.
+
 ## Open questions
 
 1. **Switching model mid-session**, e.g. a `/model` command in the UI. It needs an engine command
    that a UI can send. Not designed yet.
 2. **Subscription login**: which milestone, and which providers first.
 3. **Provider extensions** for rarely used APIs: when the need appears.
+4. **Thinking**: off, on, or per model. Anthropic and Gemini each have more than one request format
+   for it, chosen per model. Pi defaults to on (`medium`).
+5. **Anthropic prompt caching**: Pi turns it on by default (5 minutes, 1 hour optional) and caches
+   the system prompt, the last tool, and the last user message.
+6. **Output token limit**: Anthropic requires one on every request. Pi takes it from a built-in
+   model list (16384 for unknown models) and lowers it to fit the context window.
+7. **Models API or a built-in model list**: 4 and 6 depend on whether Anthropic's and Gemini's
+   models APIs report each model's output limit and thinking format. Not checked yet.
