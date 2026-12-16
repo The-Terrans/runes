@@ -106,7 +106,7 @@ async fn a_tool_turn_sends_thinking_back_and_caches() {
     assert_eq!(outcome(&events), Outcome::Done);
     assert!(notices(&events).is_empty(), "{:?}", notices(&events));
 
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock().unwrap().clone();
     let req = &seen[0];
     assert_eq!(req["max_tokens"], 64_000, "the model's own limit");
     assert_eq!(req["thinking"], json!({"type": "adaptive"}));

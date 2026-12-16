@@ -51,9 +51,12 @@ const BUILT_INS: [BuiltIn; 3] = [
     },
 ];
 
+/// Reads one environment variable.
+type Var = Box<dyn Fn(&str) -> Option<String>>;
+
 /// Where keys and overrides come from: the process environment and auth.json.
 pub struct Env {
-    var: Box<dyn Fn(&str) -> Option<String>>,
+    var: Var,
     auth: PathBuf,
     /// `auth` as errors show it, e.g. `~/.runes/auth.json`.
     shown: String,
