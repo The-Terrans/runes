@@ -64,8 +64,9 @@ Writing these down so they stop eating weekends:
 8. **History only grows.** Nothing already sent to the model is changed or removed: not the system
    prompt, not earlier messages. Extensions only add forward. This keeps the provider's prompt cache
    valid on every request. The only exception is a moment when the cache is certainly empty: before
-   the first request of a session, and after compaction (which must rewrite to fit the window).
-   runes never guesses whether a cache has expired.
+   the first request of a conversation (including after `/clear`), and after compaction (which
+   must rewrite to fit the window). Resuming replays saved system sections in their original order;
+   it is not a fresh start. runes never guesses whether a cache has expired.
 
 ## Three parts
 
@@ -134,6 +135,10 @@ which is what lets one UI replace another.
 | `tool_result` | yes | replace the output |
 | `ui_prompt` | no | react when a question dialog is waiting for the user's answer |
 | `text`, `tool_start`, `tool_end`, `notice`, `error` | no | watch the live broadcast |
+
+At [`turn_start`](docs/0.2-EXTENSION_DESIGN.md#turn_start-05), runes checks for compaction first,
+then asks all subscribers together. Only an allowed turn saves the prompt, tagged messages and
+system section changes. A block (including a blocking timeout) leaves `fresh` for the next prompt.
 
 ### Gap between built and designed
 

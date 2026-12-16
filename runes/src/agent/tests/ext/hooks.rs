@@ -217,7 +217,7 @@ for m in messages():
 }
 
 #[tokio::test]
-async fn tool_result_chains_and_turn_start_context_joins_in_order() {
+async fn tool_result_chains_and_turn_start_runs_once_in_config_order() {
     let (url, seen) = fake_provider(vec![
         vec![tool(0, "c1", "bash", json!({"command": "echo hi"}))],
         vec![text("done")],
@@ -235,7 +235,8 @@ for m in messages():
     if event == "tool_result":
         reply(m, {"content": data["content"].strip() + " [1]"})
     elif event == "turn_start":
-        reply(m, {"context": "Rule one."})
+        time.sleep(0.1)  # answers last, still comes first
+        reply(m, {"system": "Rule one.", "message": "First."})
 "#,
     );
     let two = tag(
@@ -249,8 +250,7 @@ for m in messages():
     if event == "tool_result":
         reply(m, {"content": data["content"] + " [2]"})
     elif event == "turn_start":
-        time.sleep(0.1)  # answers last, still joined second
-        reply(m, {"context": "Rule two."})
+        reply(m, {"system": "Rule two.", "message": "Second."})
 "#,
     );
     let mut r = rig(&url, "result-chain", vec![one, two]).await;
@@ -261,13 +261,19 @@ for m in messages():
     let body = seen.lock().unwrap()[1].clone();
     assert_eq!(tool_result(&body, "c1"), "hi [1] [2]");
     let system = body["messages"][0]["content"].as_str().unwrap();
-    assert!(system.ends_with("\n\nRule one.\n\nRule two."), "{system}");
-    // Context is for this turn only: never saved.
-    assert!(!r.agent.msgs[0]
-        .content
-        .as_ref()
-        .unwrap()
-        .contains("Rule one"));
+    assert!(system.ends_with(concat!(
+        "\n<extension name=\"one\">Rule one.</extension>\n",
+        "<extension name=\"two\">Rule two.</extension>"
+    )));
+    assert_eq!(
+        body["messages"][1]["content"],
+        "<extension name=\"one\">First.</extension>\n<extension name=\"two\">Second.</extension>\n\ngo"
+    );
+    assert_eq!(hooks(&r.dir, "one", "turn_start").len(), 1);
+    assert_eq!(
+        &body["messages"].as_array().unwrap()[..2],
+        seen.lock().unwrap()[0]["messages"].as_array().unwrap()
+    );
     r.finish().await;
 }
 

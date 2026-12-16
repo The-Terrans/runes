@@ -4,7 +4,7 @@ use super::*;
 use crate::compact::{self, Settings};
 
 /// Window 1,000 tokens, compact past 800, keep ~100.
-fn small_window() -> Settings {
+pub(super) fn small_window() -> Settings {
     Settings {
         enabled: true,
         context_tokens: Some(1_000),
@@ -71,7 +71,7 @@ async fn over_the_limit_compacts_before_the_next_call_and_resumes_compacted() {
         notices(&events),
         [
             "compacting the conversation (910 of 1k tokens)…",
-            "compacted: 1 older messages summarised, 4 kept"
+            "compacted: 1 older messages summarised, 3 kept"
         ]
     );
 
@@ -136,8 +136,7 @@ async fn esc_during_the_summary_changes_nothing() {
     .await;
     assert_eq!(outcome(&events), Outcome::Cancelled);
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
-    assert_eq!(agent.msgs[..before.len()], before[..]);
-    assert_eq!(agent.msgs.len(), before.len() + 1, "only u3 was added");
+    assert_eq!(agent.msgs, before, "u3 has not passed turn_start yet");
     assert!(!log_types(&agent).contains(&"\"compaction\"".to_string()));
 }
 

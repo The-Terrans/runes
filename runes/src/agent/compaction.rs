@@ -2,7 +2,7 @@
 
 use tokio::sync::{oneshot, watch};
 
-use super::{cancelled, Agent, Event, RunReply};
+use super::{cancelled, Agent, Event, Fresh, RunReply};
 use crate::compact::{self, fmt_tokens, Settings};
 use crate::provider::{self, Msg, Role};
 
@@ -139,6 +139,7 @@ impl Agent {
             .filter(|m| m.role == Role::Assistant)
             .count();
         self.compaction.compacted(kept_replies);
+        self.fresh = Some(Fresh::Compacted);
         if let Err(e) = self.session.append_compaction(&summary, kept, before).await {
             self.emit(Event::Notice(format!("session write failed: {e:#}")));
         }

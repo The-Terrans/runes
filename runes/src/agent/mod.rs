@@ -1,7 +1,6 @@
 //! The agent loop. Runs in its own task, takes commands, and reports `Event`s.
 //! It never prints: the TUI and the plain REPL decide how events look.
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
@@ -24,8 +23,10 @@ mod compaction;
 mod protocol;
 #[cfg(test)]
 pub(crate) mod tests;
+mod turn_start;
 
 pub use protocol::*;
+pub use turn_start::Fresh;
 
 const MAX_STEPS: usize = 40;
 const SUMMARY_CHARS: usize = 110;
@@ -33,6 +34,8 @@ const SUMMARY_CHARS: usize = 110;
 pub struct Agent {
     cfg: Config,
     msgs: Vec<Msg>,
+    sections: Vec<(String, String)>,
+    fresh: Option<Fresh>,
     cwd: PathBuf,
     session: Session,
     host: Arc<Host>,
@@ -64,7 +67,7 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
                 continue;
             }
             Command::Clear => {
-                agent.clear();
+                agent.clear().await;
                 continue;
             }
             Command::Prompt { text, cancel } => {
@@ -106,10 +109,11 @@ impl Agent {
         session: Session,
         host: Arc<Host>,
     ) -> Self {
-        // The system prompt is never logged: build it fresh for this run's cwd, and put it
-        // first, also on resume. Drop any stale one the history carried.
+        // Rebuild the base for this cwd, but never reorder saved sections on resume.
         msgs.retain(|m| m.role != Role::System);
-        msgs.insert(0, Msg::system(system_prompt(&cwd)));
+        let fresh = msgs.is_empty().then_some(Fresh::SessionStart);
+        let sections = session.history().sections.clone();
+        msgs.insert(0, turn_start::system_message(&cwd, &sections));
         let repaired = close_dangling_tool_calls(&mut msgs);
         if repaired > 0 {
             host.emit(Event::Notice(format!(
@@ -121,6 +125,8 @@ impl Agent {
         Self {
             cfg,
             msgs,
+            sections,
+            fresh,
             cwd,
             session,
             host,
@@ -201,29 +207,23 @@ impl Agent {
         }
     }
 
-    pub fn clear(&mut self) {
-        self.msgs = vec![Msg::system(system_prompt(&self.cwd))];
-        self.compaction.clear();
-        self.settle();
-    }
-
     async fn turn(&mut self, input: &str, mut cancel: watch::Receiver<bool>) -> Result<Outcome> {
-        self.push(Msg::user(input)).await;
-        let context = tokio::select! {
-            biased;
-            _ = cancelled(&mut cancel) => return Ok(Outcome::Cancelled),
-            c = self.host.turn_start(input) => c?,
-        };
         let mut specs = tools::specs();
         specs.extend(self.host.tool_specs());
         let mut compacted = false;
 
-        for _ in 0..MAX_STEPS {
+        for step in 0..MAX_STEPS {
             if is_cancelled(&cancel) {
                 return Ok(Outcome::Cancelled);
             }
             if !self.auto_compact(&mut cancel, &mut compacted).await {
                 return Ok(Outcome::Cancelled);
+            }
+
+            if step == 0 {
+                if let Err(outcome) = self.start_turn(input, &mut cancel).await {
+                    return Ok(outcome);
+                }
             }
 
             let mut partial = String::new();
@@ -233,11 +233,10 @@ impl Agent {
                     partial.push_str(t);
                     host.emit(Event::Text(t.to_string()));
                 };
-                let msgs = with_context(&self.msgs, context.as_deref());
                 tokio::select! {
                     biased;
                     _ = cancelled(&mut cancel) => None,
-                    r = provider::stream_chat(&self.cfg, &msgs, &specs, &mut on_text) => Some(r),
+                    r = provider::stream_chat(&self.cfg, &self.msgs, &specs, &mut on_text) => Some(r),
                 }
             };
 
@@ -402,23 +401,6 @@ impl Drop for Agent {
     fn drop(&mut self) {
         self.host.detach();
     }
-}
-
-/// The transcript as the model sees it this turn: extension `turn_start` context is
-/// appended to the system prompt, never saved.
-fn with_context<'a>(msgs: &'a [Msg], context: Option<&str>) -> Cow<'a, [Msg]> {
-    let Some(context) = context else {
-        return Cow::Borrowed(msgs);
-    };
-    let mut out = msgs.to_vec();
-    match out.first_mut() {
-        Some(first) if first.role == Role::System => {
-            let base = first.content.take().unwrap_or_default();
-            first.content = Some(format!("{base}\n\n{context}"));
-        }
-        _ => out.insert(0, Msg::system(context)),
-    }
-    Cow::Owned(out)
 }
 
 fn is_cancelled(cancel: &watch::Receiver<bool>) -> bool {

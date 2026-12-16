@@ -13,9 +13,19 @@ use anyhow::{bail, Context, Result};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
+use crate::ext::now_ms;
 use crate::provider::{Msg, Usage};
 
 pub use replay::History;
+
+/// A section's last line determines both its contents and its position.
+/// An empty line for that extension removes its section.
+pub fn set_section(sections: &mut Vec<(String, String)>, name: &str, text: &str) {
+    sections.retain(|(from, _)| from != name);
+    if !text.is_empty() {
+        sections.push((name.into(), text.into()));
+    }
+}
 
 /// How many random suffixes `create` tries before giving up.
 const ATTEMPTS: usize = 5;
@@ -148,6 +158,34 @@ impl Session {
             line["usage"] = serde_json::to_value(u)?;
         }
         self.write(&line).await
+    }
+
+    /// Keep earlier turns in the log, but not in the next conversation on resume.
+    pub async fn append_clear(&mut self) -> Result<()> {
+        self.write(&json!({"type": "clear"})).await
+    }
+
+    /// Remove deleted sections, then replay the changed suffix in its new order.
+    pub async fn append_sections(
+        &mut self,
+        old: &[(String, String)],
+        new: &[(String, String)],
+    ) -> Result<()> {
+        let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        for (name, _) in &old[prefix..] {
+            if !new.iter().any(|(from, _)| from == name) {
+                self.append_section(name, "").await?;
+            }
+        }
+        for (name, text) in &new[prefix..] {
+            self.append_section(name, text).await?;
+        }
+        Ok(())
+    }
+
+    async fn append_section(&mut self, name: &str, text: &str) -> Result<()> {
+        self.write(&json!({"type": "system_section", "from": name, "text": text, "ts": now_ms()}))
+            .await
     }
 
     /// The messages so far became `summary` plus the last `kept` of them.

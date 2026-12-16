@@ -2,12 +2,19 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 
 use super::conn::{Ext, Fail, Wait};
 use super::{now_ms, Host};
+use crate::agent::{Event, Fresh};
+
+/// Staged until every subscriber has answered. Names come from config, not replies.
+#[derive(Default)]
+pub struct TurnStart {
+    pub system: Vec<(String, String)>,
+    pub messages: Vec<(String, String)>,
+}
 
 /// The `tool_call` chain's verdict.
 #[derive(Debug, PartialEq)]
@@ -43,33 +50,54 @@ impl Host {
             })
     }
 
-    /// `turn_start`: ask every subscriber at once; join their `context` in config order.
-    /// An error means an extension with `on_timeout: {"turn_start": "block"}` didn't answer.
-    pub async fn turn_start(&self, prompt: &str) -> Result<Option<String>> {
+    /// Ask everyone at once, but report every block in config order. None means
+    /// the turn failed; no part of any reply should reach the conversation.
+    pub async fn turn_start(&self, prompt: &str, fresh: Option<Fresh>) -> Option<TurnStart> {
         let subs: Vec<&Arc<Ext>> = self.exts.iter().filter(|e| e.wants("turn_start")).collect();
-        if subs.is_empty() {
-            return Ok(None);
-        }
         let answers = join_all(
             subs.iter()
-                .map(|e| self.hook(e, "turn_start", json!({"prompt": prompt}))),
+                .map(|e| self.hook(e, "turn_start", json!({"prompt": prompt, "fresh": fresh}))),
         )
         .await;
-        let mut parts = Vec::new();
-        for (ext, answer) in subs.iter().zip(answers) {
-            match answer {
+        let mut turn = TurnStart::default();
+        let mut blocked = false;
+        for (ext, answer) in subs.into_iter().zip(answers) {
+            let name = &ext.name;
+            let reason = match answer {
                 Ok(v) => {
-                    if let Some(c) = v.get("context").and_then(Value::as_str) {
-                        parts.push(c.to_string());
+                    if let Some(text) = v["system"].as_str() {
+                        if fresh.is_some() {
+                            turn.system.push((name.clone(), text.into()));
+                        } else {
+                            self.emit(Event::Notice(format!(
+                                "ignored system from extension {name}: turn_start is not fresh"
+                            )));
+                        }
                     }
+                    if let Some(text) = v["message"].as_str() {
+                        turn.messages.push((name.clone(), text.into()));
+                    }
+                    v["block"].as_str().map(String::from)
                 }
-                Err(why) if ext.blocks_on_timeout("turn_start") => {
-                    return Err(anyhow!("turn blocked by extension {}: {why}", ext.name))
-                }
-                Err(_) => {}
+                Err(why) if ext.blocks_on_timeout("turn_start") => Some(why),
+                Err(_) => None,
+            };
+            if let Some(why) = reason {
+                self.emit(Event::Error(format!(
+                    "turn blocked by extension {name}: {why}"
+                )));
+                blocked = true;
             }
         }
-        Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
+        (!blocked).then_some(turn)
+    }
+
+    /// Keep sections from removed extensions after the configured ones, in saved order.
+    pub fn config_order(&self, name: &str) -> usize {
+        self.exts
+            .iter()
+            .position(|e| e.name == name)
+            .unwrap_or(self.exts.len())
     }
 
     /// `tool_call`: config order. The first block wins; a rewrite feeds the next one.

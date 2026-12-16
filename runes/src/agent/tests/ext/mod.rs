@@ -2,8 +2,10 @@
 //! temp dirs. Nothing touches `~/.runes`.
 
 mod delivery;
+mod fresh;
 mod hooks;
 mod requests;
+mod turn_start;
 
 use std::path::{Path, PathBuf};
 
@@ -116,10 +118,14 @@ pub async fn rig_unready(url: &str, test: &str, fakes: Vec<Fake>) -> Rig {
     )
     .unwrap();
 
-    let cfg = Config::openai(url, "", "mock");
     let session = Session::create_in(&runes.join("sessions"), "mock", &dir)
         .await
         .unwrap();
+    open(url, dir, session, Vec::new())
+}
+
+fn open(url: &str, dir: PathBuf, session: Session, msgs: Vec<Msg>) -> Rig {
+    let cfg = Config::openai(url, "", "mock");
     let ctx = Ctx {
         session_id: session.id.clone(),
         session_path: session.path().to_path_buf(),
@@ -127,8 +133,8 @@ pub async fn rig_unready(url: &str, test: &str, fakes: Vec<Fake>) -> Rig {
         model: "mock".into(),
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    let host = Host::load(&runes, ctx, tx);
-    let agent = Agent::new(cfg, Vec::new(), dir.clone(), session, host.clone());
+    let host = Host::load(&dir.join(".runes"), ctx, tx);
+    let agent = Agent::new(cfg, msgs, dir.clone(), session, host.clone());
     Rig {
         agent,
         rx,
@@ -138,6 +144,13 @@ pub async fn rig_unready(url: &str, test: &str, fakes: Vec<Fake>) -> Rig {
 }
 
 impl Rig {
+    pub async fn resume(&mut self, url: &str) {
+        self.host.shutdown().await;
+        let (session, msgs) = Session::resume(self.agent.session.path()).await.unwrap();
+        *self = open(url, self.dir.clone(), session, msgs);
+        self.host.ready().await;
+    }
+
     /// Shut every extension down (no stray processes) and delete the temp dir.
     pub async fn finish(self) {
         self.host.shutdown().await;
