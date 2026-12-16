@@ -107,6 +107,7 @@ async fn main() -> Result<()> {
     let mut cfg = config::resolve(&spec, &providers, &config::Env::process(&runes_dir))
         .unwrap_or_else(|e| fail(&e));
     cfg.cache_models_in(runes_dir.join("cache").join("models.json"));
+    cfg.cache_long = settings::load_cache(&config_path, &cfg.provider).unwrap_or_else(|e| fail(&e));
     // Look the model up now, in the background, so the first turn rarely waits on it.
     let models = cfg.models.clone();
     tokio::spawn(async move { models.get().await });

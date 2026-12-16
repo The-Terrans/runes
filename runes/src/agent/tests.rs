@@ -7,6 +7,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 
+mod anthropic;
 mod compaction;
 pub(crate) mod ext;
 
@@ -30,7 +31,7 @@ pub(crate) fn tool(index: usize, id: &str, name: &str, args: Value) -> Frame {
     ]}}]}))
 }
 
-fn frame(v: Value) -> Frame {
+pub(crate) fn frame(v: Value) -> Frame {
     Frame {
         delay_ms: 0,
         data: v.to_string(),

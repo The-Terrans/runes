@@ -254,11 +254,23 @@ impl Agent {
                 calls,
                 usage,
                 extra,
+                notices,
+                cut_off,
             } = result?;
+            for n in notices {
+                self.emit(Event::Notice(n));
+            }
 
-            self.push_reply(self.reply(text, calls.clone(), extra), usage)
-                .await;
+            if !text.is_empty() || !calls.is_empty() || extra.is_some() {
+                self.push_reply(self.reply(text, calls.clone(), extra), usage)
+                    .await;
+            }
 
+            // A cut-off reply has no calls left to run: the turn ends here.
+            if let Some(why) = cut_off {
+                self.emit(Event::Notice(why));
+                return Ok(Outcome::Done);
+            }
             if calls.is_empty() {
                 return Ok(Outcome::Done);
             }

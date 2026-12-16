@@ -2,11 +2,13 @@
 //! request format and its streamed reply back into text and tool calls; everything else
 //! (the agent loop, tools, events, the session log) is shared.
 
+pub mod anthropic;
 mod openai;
 
 use std::borrow::Cow;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -58,6 +60,11 @@ pub struct Reply {
     pub usage: Option<Usage>,
     /// Provider-only data for the message as a whole (see `Msg::extra`).
     pub extra: Option<Value>,
+    /// Lines to show the user, such as an unknown output limit.
+    pub notices: Vec<String>,
+    /// Why the reply stopped short (output limit, full context window). Tool calls of a
+    /// cut-off reply are dropped, since the last one may be incomplete.
+    pub cut_off: Option<String>,
 }
 
 // ------------------------------------------------------------------- runner
@@ -73,9 +80,8 @@ pub async fn stream_chat(
     let msgs = for_model(msgs, &cfg.provider, &cfg.model);
     match cfg.kind {
         Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, on_text).await,
-        Kind::Anthropic | Kind::Gemini => {
-            bail!("provider \"{}\" is not available yet", cfg.provider)
-        }
+        Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, on_text).await,
+        Kind::Gemini => bail!("provider \"{}\" is not available yet", cfg.provider),
     }
 }
 
@@ -119,6 +125,31 @@ pub fn split_frames(buf: &mut String) -> Vec<String> {
         frames.push(frame);
     }
     frames
+}
+
+/// Read a server-sent-event stream, passing each `data:` payload to `on_data` until it
+/// returns true or the stream ends. Comments, `event:` and `id:` lines are skipped.
+async fn each_data(
+    resp: reqwest::Response,
+    mut on_data: impl FnMut(&str) -> Result<bool>,
+) -> Result<()> {
+    let mut buf = String::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("reading provider stream")?;
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        for frame in split_frames(&mut buf) {
+            for line in frame.lines() {
+                let Some(data) = line.trim_end_matches('\r').strip_prefix("data:") else {
+                    continue;
+                };
+                if on_data(data.trim())? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn clip(text: &str) -> String {

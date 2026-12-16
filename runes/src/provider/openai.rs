@@ -6,12 +6,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{clip, split_frames, Function, Msg, Reply, Role, ToolCall, ToolDef, Usage};
-use crate::config::Config;
+use super::{clip, each_data, Function, Msg, Reply, Role, ToolCall, ToolDef, Usage};
+use crate::config::{Config, OPENAI_URL};
 
 /// One message in the request. Only the fields this API knows: runes' own (`provider`,
 /// `model`, `extra`) are never sent.
@@ -73,6 +72,11 @@ pub async fn stream_chat(
     if !tools.is_empty() {
         body["tools"] = serde_json::to_value(tools)?;
     }
+    // OpenAI caches on its own; `"cache": "long"` only asks it to keep the cache longer.
+    // Other OpenAI-compatible servers may reject the field.
+    if cfg.cache_long && cfg.base_url.trim_end_matches('/') == OPENAI_URL {
+        body["prompt_cache_retention"] = json!("24h");
+    }
 
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
     let send = |body: &Value| {
@@ -111,32 +115,22 @@ pub async fn stream_chat(
     }
 
     let mut acc = Accum::default();
-    let mut buf = String::new();
-    let mut stream = resp.bytes_stream();
-
-    'outer: while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("reading provider stream")?;
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-
-        for frame in split_frames(&mut buf) {
-            for line in frame.lines() {
-                let line = line.trim_end_matches('\r');
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue; // comments, event:, id:
-                };
-                let done = apply_data(data.trim(), &mut acc, on_text)
-                    .with_context(|| format!("bad stream frame: {data}"))?;
-                if done {
-                    break 'outer;
-                }
-            }
-        }
-    }
+    each_data(resp, |data| {
+        apply_data(data, &mut acc, on_text).with_context(|| format!("bad stream frame: {data}"))
+    })
+    .await?;
 
     let text = acc.text.trim_end().to_string();
     let usage = acc.usage;
-    let calls = acc.into_calls();
-    if text.is_empty() && calls.is_empty() {
+    let cut_off = acc
+        .cut_off
+        .then(|| "the reply was cut off at the model's output limit".to_string());
+    let calls = if cut_off.is_some() {
+        Vec::new() // the last call's arguments may be cut short too
+    } else {
+        acc.into_calls()
+    };
+    if text.is_empty() && calls.is_empty() && cut_off.is_none() {
         bail!("provider returned an empty response");
     }
     Ok(Reply {
@@ -144,12 +138,16 @@ pub async fn stream_chat(
         calls,
         usage,
         extra: None,
+        notices: Vec::new(),
+        cut_off,
     })
 }
 
 #[derive(Default)]
 pub struct Accum {
     pub text: String,
+    /// `finish_reason` was `length`.
+    pub cut_off: bool,
     pub calls: BTreeMap<usize, Partial>,
     pub usage: Option<Usage>,
 }
@@ -208,6 +206,9 @@ pub fn apply_data(
         acc.usage = chunk.usage;
     }
     for choice in chunk.choices {
+        if choice.finish_reason.as_deref() == Some("length") {
+            acc.cut_off = true;
+        }
         let delta = choice.delta;
         if let Some(text) = delta.content {
             if !text.is_empty() {
@@ -246,6 +247,8 @@ struct Chunk {
 struct Choice {
     #[serde(default)]
     delta: Delta,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -376,6 +379,19 @@ mod tests {
         assert_eq!(calls[0].id, "call_9");
         assert_eq!(calls[0].function.name, "read");
         assert_eq!(calls[0].function.arguments, r#"{"path":"a"}"#);
+    }
+
+    #[test]
+    fn a_length_finish_marks_the_reply_cut_off() {
+        let mut acc = Accum::default();
+        let mut f = noop();
+        apply_data(
+            r#"{"choices":[{"delta":{"content":"par"},"finish_reason":"length"}]}"#,
+            &mut acc,
+            &mut f,
+        )
+        .unwrap();
+        assert!(acc.cut_off);
     }
 
     #[test]

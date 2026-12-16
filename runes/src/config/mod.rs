@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::models::{cache::Slot, Known};
 
-pub use resolve::{resolve, Env, DEFAULT_MODEL};
+pub use resolve::{resolve, Env, DEFAULT_MODEL, OPENAI_URL};
 
 /// The API format a provider speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,10 @@ pub struct Config {
     pub no_stream_options: AtomicBool,
     /// The model's limits and thinking support, looked up on first use.
     pub models: Known,
+    /// `"cache": "long"` in config.json: ask the provider to keep its prompt cache longer.
+    pub cache_long: bool,
+    /// Set once the user was told the output limit is unknown.
+    pub warned_output_limit: AtomicBool,
 }
 
 /// Which model to use, first found wins: `-m`, the resumed session's own, `RUNES_MODEL`,
@@ -73,6 +77,8 @@ impl Config {
             model: model.into(),
             no_stream_options: AtomicBool::new(false),
             models: Known::lookup(Kind::OpenAi, base_url, api_key, model, None),
+            cache_long: false,
+            warned_output_limit: AtomicBool::new(false),
         }
     }
 
