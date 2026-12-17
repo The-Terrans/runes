@@ -3,9 +3,9 @@
 A small coding agent in Rust. `runes` is the engine and `runes-tui` is its terminal UI.
 No language runtime or `node_modules` required.
 
-**Status: 0.6 in progress.** Use OpenAI, Anthropic, Gemini, an OpenAI-compatible server or a
-provider extension. The optional [ChatGPT extension](#chatgpt-plan) is tested offline; live
-account verification is pending.
+**Workspace version: 0.6.0.** Use OpenAI, Anthropic, Gemini, an OpenAI-compatible server or a
+provider extension. The optional [ChatGPT extension](#chatgpt-plan) has passed offline tests;
+verification with a live account is pending.
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
 
@@ -14,8 +14,8 @@ See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out
 Build the engine and UI from the repository root:
 
 ```sh
-cargo install --path runes
-cargo install --path runes-tui
+cargo install --locked --path runes
+cargo install --locked --path runes-tui
 ```
 
 Alternatively, download the [latest published release](https://github.com/The-Terrans/runes/releases/latest)
@@ -29,7 +29,9 @@ gh release download --repo The-Terrans/runes --pattern 'runes-x86_64-unknown-lin
       runes-x86_64-unknown-linux-musl/runes runes-x86_64-unknown-linux-musl/runes-tui
 ```
 
-Releases are built by `.github/workflows/release.yml` when a version tag is pushed.
+The download above extracts only the engine and UI. Starting with the 0.6.0 release archive,
+add `runes-x86_64-unknown-linux-musl/runes-chatgpt` to the `tar` file list for ChatGPT plans.
+`.github/workflows/release.yml` builds the archive when a version tag is pushed.
 
 runes needs to know its UI. Once, in `~/.runes/config.json`:
 
@@ -37,9 +39,10 @@ runes needs to know its UI. Once, in `~/.runes/config.json`:
 { "ui": ["runes-tui"] }
 ```
 
-or per run: `runes --ui runes-tui`. Without either, runes prints that hint and exits.
+Or pass `runes --ui runes-tui` for one session. Without a UI, use `--rpc` for sessions.
+`runes login` and `runes logout` run without a UI.
 
-Pick a model as `provider/model`, with that provider's key in the environment or in
+For API providers, pick a model as `provider/model`, with that provider's key in the environment or in
 `~/.runes/auth.json` (`chmod 600`):
 
 ```sh
@@ -77,19 +80,26 @@ In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/comp
 
 ### ChatGPT plan
 
-1. Install the optional provider from this checkout alongside the engine:
+1. Use the 0.6.0 engine and install the optional provider if it is not already on your `PATH`:
 
    ```sh
-   cargo install --path runes-chatgpt
+   cargo install --locked --path runes-chatgpt
    ```
 
-2. Add this entry to the `extensions` array in `~/.runes/config.json`, keeping existing settings:
+2. For a new `~/.runes/config.json`, use the example below. If you already have a config,
+   keep its settings and add just the `chatgpt` entry to `extensions`.
 
    ```json
-   { "name": "chatgpt", "command": ["runes-chatgpt"] }
+   {
+     "ui": ["runes-tui"],
+     "extensions": [
+       { "name": "chatgpt", "command": ["runes-chatgpt"] }
+     ]
+   }
    ```
 
-3. Sign in and open the printed link in a browser on this machine:
+3. Sign in and open the printed link in a browser on this machine within five minutes.
+   Approve access to your ChatGPT plan, not just account sign-in:
 
    ```sh
    runes login chatgpt
@@ -99,8 +109,10 @@ In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/comp
    not `OPENAI_API_KEY`. `openai/<model>` and bare names still use the API provider.
 
 `runes logout chatgpt` removes local tokens. To also revoke the renewable session at OpenAI,
-use `runes logout chatgpt --revoke` **instead**. Neither affects API keys. One account per
-installation; see [login and storage](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#login-and-logout).
+use `runes logout chatgpt --revoke` **instead**. Local logout deletes the token needed to revoke
+later. Neither affects API keys. One account per installation; credentials live in
+`~/.runes/credentials/chatgpt.json`, separate from `auth.json`. See
+[login and storage](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#login-and-logout).
 
 ### Other UIs
 
@@ -127,9 +139,10 @@ An extension is any program that speaks newline-delimited JSON-RPC on stdin/stdo
 - Optional: [work_hours.py](examples/extensions/work_hours.py) adds the local time to each prompt
   and blocks turns outside 09:00–17:00. Its config is in the script.
 
-Extensions can also rewrite tool calls, replace tool output, add tools and `/commands`, and ask
-you yes/no or pick-one questions (`y`/`n`, `↑`/`↓` + `Enter`, `Esc`). Their stderr goes to
-`~/.runes/logs/<name>.log`.
+Extensions can also rewrite tool calls, replace tool output, add tools and `/commands`,
+[register a provider](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#registration-and-startup), and ask
+you yes/no or pick-one questions (`y`/`n`, `↑`/`↓` + `Enter`, `Esc`). Session stderr goes to
+`~/.runes/logs/<name>.log`; login and logout discard extension stderr.
 
 #### Before a turn (0.5)
 
@@ -150,7 +163,8 @@ the log keeps earlier turns, but resuming does not bring back the cleared messag
 
 When the conversation nears the model's context window, runes summarises the older part and keeps
 the newest messages word for word. It uses the provider's token counts. Anthropic, Gemini and
-OpenRouter also report the window size; direct OpenAI doesn't. Use `/compact [focus]` to compact
+OpenRouter also report the window size; the `openai` models API doesn't. Extension providers
+can report a window at registration. Use `/compact [focus]` to compact
 by hand. Set the window or change the automatic threshold in `~/.runes/config.json`:
 
 ```json
@@ -248,6 +262,6 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **0.6 — [Subscription login and provider extensions](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md)**
+1. **Before releasing 0.6.0:** [verify ChatGPT login and a tool round trip with a live account](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks).
 2. **0.7 — Background mode:** keep a session running and reattach a UI later.
 3. **0.8 — Multiple clients:** connect several UIs to one session.

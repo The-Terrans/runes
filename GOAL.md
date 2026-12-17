@@ -13,7 +13,7 @@ Measured cost (fill in from your own machine before optimising further):
 
 | | Pi | target for `runes` |
 |---|---|---|
-| Install | node + node_modules | two small Rust binaries: `runes` (engine) and `runes-tui` |
+| Install | node + node_modules | `runes` (engine) and `runes-tui`, plus `runes-chatgpt` only for ChatGPT plans |
 | Cold start | 100–300 ms | < 10 ms |
 | Idle RAM | 80–150 MB | < 30 MB |
 | Dependencies | npm tree | 0 at runtime |
@@ -73,7 +73,7 @@ Writing these down so they stop eating weekends:
 | Part | Job | Draws on screen? | Changes what the agent does? |
 |---|---|---|---|
 | **Engine** (`runes`) | runs the agent: model, tools, session log | no | it is the agent |
-| **Extension** | plugs into the engine: blocks or changes tools, adds tools and `/commands` | no | yes |
+| **Extension** | plugs into the engine: blocks or changes tools, adds tools, `/commands` or a provider | no | yes |
 | **UI** (`runes-tui`, web, IDE) | shows events, sends the user's input | yes | no, it only sends commands |
 
 One rule decides where a feature goes:
@@ -85,6 +85,7 @@ One rule decides where a feature goes:
 |---|---|
 | block `rm -rf`, a `jira_search` tool, `/deploy` | extension |
 | `/clear`, `/quit` | engine |
+| ChatGPT browser login, refresh and model requests | `runes-chatgpt` extension; the engine routes CLI login and logout |
 | `/tree`, `/help`, a turn timer, keyboard shortcuts | UI |
 | desktop notification when a turn ends | extension (a side effect, not drawing) |
 
@@ -140,6 +141,13 @@ At [`turn_start`](docs/0.2-EXTENSION_DESIGN.md#turn_start-05), runes checks for 
 then asks all subscribers together. Only an allowed turn saves the prompt, tagged messages and
 system section changes. A block (including a blocking timeout) leaves `fresh` for the next prompt.
 
+### Provider requests (0.6)
+
+A provider extension registers its own name in `initialize`. The engine sends `provider/stream`
+for one model reply, including compaction summaries. Login and logout use a separate CLI-only
+process. These are [provider requests](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md), not new hooks
+or UI commands. A provider failure ends the request; it never switches billing to an API key.
+
 ### Gap between built and designed
 
 - `snapshot.running` is always `null` in 0.3: the one UI connects before any turn can start. The
@@ -167,9 +175,10 @@ system section changes. A block (including a blocking timeout) leaves `fresh` fo
       [`turn_start`](docs/0.2-EXTENSION_DESIGN.md#turn_start-05) with `fresh`, `system`, `message`
       and `block` instead of `context`
       (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
-- [ ] **0.6** — subscription login (Claude or ChatGPT subscription through the browser) and
-      provider extensions (an extension registers a provider in `initialize`)
-      (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md#planned-for-06))
+- [x] **0.6.0** — [provider extensions and ChatGPT plan login](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md):
+      registration, streaming, CLI login/logout, token refresh and optional revocation. Tested offline.
+      - [ ] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
+            with a live ChatGPT account before release.
 - [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
 - [ ] **0.8** — multiple clients: several UIs on one session (first answer to a `ui/*` request
