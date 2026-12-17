@@ -1,5 +1,5 @@
 [workspace]
-members = ["runes", "runes-protocol", "runes-tui", "runes-chatgpt"]
+members = ["runes", "runes-protocol", "runes-tui", "runes-chatgpt", "runes-openrouter"]
 resolver = "2"
 
 [profile.release]
