@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::{handshake, Ext, Fail, PROTOCOL, SHUTDOWN_GRACE};
 use crate::{config, settings};
 
-pub async fn run(dir: &Path, action: &str, name: &str) -> Result<()> {
+pub async fn run(dir: &Path, action: &str, name: &str, revoke: bool) -> Result<()> {
     let path = dir.join("config.json");
     let (_, providers) = settings::load_models(&path).map_err(|e| anyhow!(e))?;
     let (extensions, _) = settings::load(&path).map_err(|e| anyhow!(e))?;
@@ -35,13 +35,13 @@ pub async fn run(dir: &Path, action: &str, name: &str) -> Result<()> {
                       "mode": "auth", "cwd": cwd});
     let result = tokio::select! {
         _ = tokio::signal::ctrl_c() => Err(anyhow!("{action} cancelled")),
-        r = authenticate(&ext, init, action) => r,
+        r = authenticate(&ext, init, action, revoke) => r,
     };
     ext.stop(SHUTDOWN_GRACE).await;
     result
 }
 
-async fn authenticate(ext: &Ext, init: Value, action: &str) -> Result<()> {
+async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Result<()> {
     handshake(ext, init).await;
     let name = &ext.name;
     let registration = ext
@@ -54,30 +54,46 @@ async fn authenticate(ext: &Ext, init: Value, action: &str) -> Result<()> {
     let limit = Duration::from_secs(if login { 300 } else { 10 });
     let mut shown = false;
     let method = format!("provider/{action}");
-    let request = ext.stream(
-        &method,
-        json!({"provider": name}),
-        limit,
-        |method, params| {
-            let url = params["url"].as_str().unwrap_or_default();
-            if !login || shown || method != "provider/login_url" || !valid_url(url) {
-                return Err(Fail::Error("invalid login URL".into()));
-            }
-            shown = true;
-            println!("Continue with {name}:\n{url}");
-            Ok(())
-        },
-    );
+    let mut params = json!({"provider": name});
+    if revoke {
+        params["revoke"] = json!(true);
+    }
+    let request = ext.stream(&method, params, limit, |method, params| {
+        let url = params["url"].as_str().unwrap_or_default();
+        if !login || shown || method != "provider/login_url" || !valid_url(url) {
+            return Err(Fail::Error("invalid login URL".into()));
+        }
+        shown = true;
+        println!("Continue with {name}:\n{url}");
+        Ok(())
+    });
     // Never echo error bodies from the auth process. Updates cannot extend this deadline.
-    match tokio::time::timeout(limit, request).await {
-        Ok(Ok(v)) if v.is_object() => {}
+    let result = match tokio::time::timeout(limit, request).await {
+        Ok(Ok(v)) if v.is_object() => v,
         Err(_) | Ok(Err(Fail::Timeout)) => bail!("{name} {action} timed out"),
         _ => bail!("{name} {action} failed"),
-    }
+    };
     if login {
         println!("Signed in to {name}.");
-        for model in registration.models.iter().flatten() {
-            println!("{name}/{}", model.id);
+        // An account-specific catalog is only available after the browser flow.
+        if let Some(ids) = result["model_ids"].as_array() {
+            for id in ids
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            {
+                println!("{name}/{id}");
+            }
+        } else {
+            for model in registration.models.iter().flatten() {
+                println!("{name}/{}", model.id);
+            }
+        }
+    } else if revoke {
+        match result["revoked"].as_bool() {
+            Some(true) => println!("Signed out of {name} and revoked the session."),
+            Some(false) if result["already_signed_out"] == true => println!("Already signed out of {name}. No local token to revoke."),
+            _ => bail!("Signed out of {name} locally. Remote revocation was not confirmed; disconnect the app in account settings."),
         }
     } else {
         println!("Signed out of {name} locally.");

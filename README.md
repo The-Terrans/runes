@@ -1,17 +1,17 @@
 # runes — rust harness
 
-A small coding agent in Rust. Two small binaries, no runtime, no `node_modules`:
-`runes`, the engine, which draws nothing, and `runes-tui`, the terminal UI it starts.
+A small coding agent in Rust. `runes` is the engine and `runes-tui` is its terminal UI.
+No language runtime or `node_modules` required.
 
-**Status: 0.5 implemented on `main`.** Choose OpenAI, Anthropic, Gemini or an OpenAI-compatible
-server. runes streams replies, runs tools and resumes sessions. Extensions can add instructions or
-block a turn without rewriting earlier prompts.
+**Status: 0.6 in progress.** Use OpenAI, Anthropic, Gemini, an OpenAI-compatible server or a
+provider extension. The optional [ChatGPT extension](#chatgpt-plan) is tested offline; live
+account verification is pending.
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
 
 ## Install and run
 
-For the 0.5 features below, build both binaries from the repository root on `main`:
+Build the engine and UI from the repository root:
 
 ```sh
 cargo install --path runes
@@ -74,6 +74,33 @@ as `openai`'s `base_url` or as a provider of its own
 
 In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
 `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+
+### ChatGPT plan
+
+1. Install the optional provider from this checkout alongside the engine:
+
+   ```sh
+   cargo install --path runes-chatgpt
+   ```
+
+2. Add this entry to the `extensions` array in `~/.runes/config.json`, keeping existing settings:
+
+   ```json
+   { "name": "chatgpt", "command": ["runes-chatgpt"] }
+   ```
+
+3. Sign in and open the printed link in a browser on this machine:
+
+   ```sh
+   runes login chatgpt
+   ```
+
+4. Use a model printed after login, e.g. `runes -m chatgpt/<model>`. This uses your plan,
+   not `OPENAI_API_KEY`. `openai/<model>` and bare names still use the API provider.
+
+`runes logout chatgpt` removes local tokens. To also revoke the renewable session at OpenAI,
+use `runes logout chatgpt --revoke` **instead**. Neither affects API keys. One account per
+installation; see [login and storage](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#login-and-logout).
 
 ### Other UIs
 
@@ -194,7 +221,7 @@ next step compact.
 
 ## Layout
 
-A Cargo workspace with three crates:
+A Cargo workspace with four crates:
 
 ```
 runes/                 the engine binary
@@ -211,7 +238,8 @@ runes/                 the engine binary
   src/settings.rs      ~/.runes/config.json
   tests/cli.rs         the binary: finding the UI, --rpc, launching a UI
 runes-tui/             the terminal UI binary: socket client, app state, input editor, drawing
-runes-protocol/        message types and JSON-RPC framing shared by both (no I/O, no tokio)
+runes-protocol/        shared messages and JSON-RPC framing (no I/O, no tokio)
+runes-chatgpt/         optional standalone provider: browser login, refresh and Responses API
 examples/extensions/   guard.py, notify_done.py, work_hours.py
 ```
 
@@ -220,6 +248,6 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **0.6 — [Subscription login and provider extensions](docs/0.5-PROVIDER_DESIGN.md#planned-for-06)**
+1. **0.6 — [Subscription login and provider extensions](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md)**
 2. **0.7 — Background mode:** keep a session running and reattach a UI later.
 3. **0.8 — Multiple clients:** connect several UIs to one session.

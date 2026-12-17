@@ -38,7 +38,7 @@ jobs:
           # No version in the name, so .../releases/latest/download/<name> always works.
           name="runes-${TARGET}"
           mkdir "$name"
-          cp "target/$TARGET/release/runes" "target/$TARGET/release/runes-tui" README.md "$name/"
+          cp "target/$TARGET/release/"{runes,runes-tui,runes-chatgpt} README.md "$name/"
           tar -czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           echo "archive=$name.tar.gz" >> "$GITHUB_OUTPUT"

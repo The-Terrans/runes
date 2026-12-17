@@ -28,10 +28,13 @@ for line in sys.stdin:
         if os.getenv('DENIED'):
             send(id=i, error=dict(code=-32000, message='private error'))
         else:
-            send(id=i, result={})
+            send(id=i, result=dict(model_ids=['fresh']) if os.getenv('CATALOG') else {})
     elif method == 'provider/logout':
-        assert p == {'provider': 'mock'}
-        send(id=i, result={})
+        if p.get('revoke'):
+            send(id=i, result=dict(revoked=not os.getenv('OFFLINE')))
+        else:
+            assert p == {'provider': 'mock'}
+            send(id=i, result={})
     elif method == 'provider/stream':
         assert p['model'] == 'a/b' and p['provider'] == 'mock'
         assert 'private-key' not in line and p['tools']
@@ -71,6 +74,23 @@ fn browser_login_and_logout_start_only_the_named_child_without_a_ui() {
     assert_eq!(home.sessions(), 0);
     assert!(!home.0.join("work/started").exists());
     assert!(!home.0.join(".runes/logs").exists());
+}
+
+#[test]
+fn post_login_models_and_optional_revocation_are_explicit() {
+    let home = setup("ext-revoke");
+    let out = run(home.runes(&["login", "mock"]).env("CATALOG", "yes"));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("mock/fresh") && !stdout.contains("mock/a/b"));
+    let args = &["logout", "mock", "--revoke"];
+    let out = run(&mut home.runes(args));
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("revoked"));
+    let out = run(home.runes(args).env("OFFLINE", "yes"));
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not confirmed"));
+    assert!(!run(&mut home.runes(&["login", "mock", "--revoke"]))
+        .status
+        .success());
 }
 
 #[test]
