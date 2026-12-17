@@ -4,8 +4,8 @@ A small coding agent in Rust. `runes` is the engine and `runes-tui` is its termi
 No language runtime or `node_modules` required.
 
 **Workspace version: 0.6.0.** Use OpenAI, Anthropic, Gemini, an OpenAI-compatible server or a
-provider extension. The optional [ChatGPT extension](#chatgpt-plan) has passed offline tests;
-verification with a live account is pending.
+provider extension. The optional [OpenRouter](#openrouter-browser-login) and [ChatGPT](#chatgpt-plan)
+extensions have passed offline tests; live account verification is pending.
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
 
@@ -30,7 +30,8 @@ gh release download --repo The-Terrans/runes --pattern 'runes-x86_64-unknown-lin
 ```
 
 The download above extracts only the engine and UI. Starting with the 0.6.0 release archive,
-add `runes-x86_64-unknown-linux-musl/runes-chatgpt` to the `tar` file list for ChatGPT plans.
+add `runes-x86_64-unknown-linux-musl/runes-openrouter` or `runes-x86_64-unknown-linux-musl/runes-chatgpt`
+to the `tar` file list for the corresponding browser login.
 `.github/workflows/release.yml` builds the archive when a version tag is pushed.
 
 runes needs to know its UI. Once, in `~/.runes/config.json`:
@@ -77,6 +78,49 @@ as `openai`'s `base_url` or as a provider of its own
 
 In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
 `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+
+### OpenRouter browser login
+
+Use an OpenRouter account without copying an API key or buying a ChatGPT subscription.
+If you already configured `providers.openrouter` with `kind: "openai"`, choose either that
+connection or this extension. Rename the API connection before enabling both.
+
+1. Install the provider alongside the 0.6.0 engine:
+
+   ```sh
+   cargo install --locked --path runes-openrouter
+   ```
+
+2. For a new `~/.runes/config.json`, use this example. For an existing config, append only
+   the `openrouter` entry to `extensions`.
+
+   ```json
+   {
+     "ui": ["runes-tui"],
+     "extensions": [
+       { "name": "openrouter", "command": ["runes-openrouter"] }
+     ]
+   }
+   ```
+
+3. Run this command and open the link on the same machine. Review the credit limit and expiry
+   before approving. OpenRouter issues a key that can spend your credits on paid models.
+
+   ```sh
+   runes login openrouter
+   ```
+
+4. Pick a name printed after login. If available, try OpenRouter's free router:
+
+   ```sh
+   runes -m openrouter/openrouter/free
+   ```
+
+The first `openrouter/` selects the extension; `openrouter/free` is the upstream model ID.
+The extension stores the key in `~/.runes/credentials/openrouter.json` (owner-only, not encrypted).
+`runes logout openrouter` clears it locally. Delete the key in
+[OpenRouter settings](https://openrouter.ai/settings/keys) to revoke it remotely. A new login
+can issue another key; it doesn't revoke an earlier one.
 
 ### ChatGPT plan
 
@@ -235,7 +279,7 @@ next step compact.
 
 ## Layout
 
-A Cargo workspace with four crates:
+A Cargo workspace with five crates:
 
 ```
 runes/                 the engine binary
@@ -254,6 +298,7 @@ runes/                 the engine binary
 runes-tui/             the terminal UI binary: socket client, app state, input editor, drawing
 runes-protocol/        shared messages and JSON-RPC framing (no I/O, no tokio)
 runes-chatgpt/         optional standalone provider: browser login, refresh and Responses API
+runes-openrouter/      optional standalone provider: browser login, catalog and Chat Completions
 examples/extensions/   guard.py, notify_done.py, work_hours.py
 ```
 
@@ -262,6 +307,6 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **Before releasing 0.6.0:** [verify ChatGPT login and a tool round trip with a live account](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks).
+1. **Before releasing 0.6.0:** [verify both provider extensions with live accounts](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks).
 2. **0.7 — Background mode:** keep a session running and reattach a UI later.
 3. **0.8 — Multiple clients:** connect several UIs to one session.

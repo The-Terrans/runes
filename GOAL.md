@@ -13,7 +13,7 @@ Measured cost (fill in from your own machine before optimising further):
 
 | | Pi | target for `runes` |
 |---|---|---|
-| Install | node + node_modules | `runes` (engine) and `runes-tui`, plus `runes-chatgpt` only for ChatGPT plans |
+| Install | node + node_modules | `runes` (engine) and `runes-tui`, plus optional Rust provider binaries for browser login |
 | Cold start | 100–300 ms | < 10 ms |
 | Idle RAM | 80–150 MB | < 30 MB |
 | Dependencies | npm tree | 0 at runtime |
@@ -85,7 +85,7 @@ One rule decides where a feature goes:
 |---|---|
 | block `rm -rf`, a `jira_search` tool, `/deploy` | extension |
 | `/clear`, `/quit` | engine |
-| ChatGPT browser login, refresh and model requests | `runes-chatgpt` extension; the engine routes CLI login and logout |
+| ChatGPT or OpenRouter browser login and model requests | `runes-chatgpt` or `runes-openrouter` extension; the engine routes CLI login and logout |
 | `/tree`, `/help`, a turn timer, keyboard shortcuts | UI |
 | desktop notification when a turn ends | extension (a side effect, not drawing) |
 
@@ -175,10 +175,10 @@ or UI commands. A provider failure ends the request; it never switches billing t
       [`turn_start`](docs/0.2-EXTENSION_DESIGN.md#turn_start-05) with `fresh`, `system`, `message`
       and `block` instead of `context`
       (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
-- [x] **0.6.0** — [provider extensions and ChatGPT plan login](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md):
-      registration, streaming, CLI login/logout, token refresh and optional revocation. Tested offline.
+- [x] **0.6.0** — [provider extensions](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md): registration,
+      streaming and CLI login/logout for ChatGPT and OpenRouter. Tested offline.
       - [ ] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
-            with a live ChatGPT account before release.
+            with live ChatGPT and OpenRouter accounts before release.
 - [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
 - [ ] **0.8** — multiple clients: several UIs on one session (first answer to a `ui/*` request
