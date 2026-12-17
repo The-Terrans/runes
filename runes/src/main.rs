@@ -42,13 +42,20 @@ async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     if matches!(args.peek().map(String::as_str), Some("login" | "logout")) {
         let action = args.next().unwrap();
-        let Some(name) = args
-            .next()
-            .filter(|n| !n.starts_with('-') && args.next().is_none())
-        else {
-            fail(&format!("usage: runes {action} <provider>"));
+        let usage = if action == "logout" {
+            "usage: runes logout <provider> [--revoke]"
+        } else {
+            "usage: runes login <provider>"
         };
-        ext::auth::run(&runes_dir, &action, &name)
+        let Some(name) = args.next().filter(|n| !n.starts_with('-')) else {
+            fail(usage);
+        };
+        let revoke = match args.next().as_deref() {
+            None => false,
+            Some("--revoke") if action == "logout" && args.next().is_none() => true,
+            _ => fail(usage),
+        };
+        ext::auth::run(&runes_dir, &action, &name, revoke)
             .await
             .unwrap_or_else(|e| fail(&e.to_string()));
         return Ok(());

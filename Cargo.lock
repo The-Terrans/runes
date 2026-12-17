@@ -1131,6 +1131,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "runes-chatgpt"
+version = "0.6.0"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "reqwest",
+ "ring",
+ "runes-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "runes-protocol"
 version = "0.4.0"
 dependencies = [
