@@ -76,6 +76,7 @@ impl Reply {
         if !chunk["error"].is_null() {
             return Err("OpenRouter reported a stream error");
         }
+        let has_usage = !chunk["usage"].is_null();
         let usage = &chunk["usage"];
         if let (Some(prompt_tokens), Some(completion_tokens)) = (
             usage["prompt_tokens"].as_u64(),
@@ -86,10 +87,9 @@ impl Reply {
                 completion_tokens,
             });
         }
-        let choices = chunk
-            .get_mut("choices")
-            .and_then(Value::as_array_mut)
-            .ok_or(INVALID)?;
+        let Some(choices) = chunk.get_mut("choices").and_then(Value::as_array_mut) else {
+            return if has_usage { Ok(()) } else { Err(INVALID) };
+        };
         let Some(choice) = choices.first_mut() else {
             return Ok(());
         }; // Usage-only tail.
@@ -97,10 +97,7 @@ impl Reply {
             return Err(INVALID);
         }
         if self.finish.is_some() {
-            return if choice["finish_reason"].is_null()
-                && (choice["delta"].is_null()
-                    || choice["delta"].as_object().is_some_and(|d| d.is_empty()))
-            {
+            return if trailing_after_finish(choice, self.finish.as_deref()) {
                 Ok(())
             } else {
                 Err(INVALID)
@@ -143,7 +140,7 @@ impl Reply {
                 }
             }
         }
-        if let Some(reason) = choice["finish_reason"].as_str() {
+        if let Some(reason) = choice["finish_reason"].as_str().filter(|s| !s.is_empty()) {
             self.finish = Some(reason.to_owned());
         }
         Ok(())
@@ -188,4 +185,33 @@ impl Reply {
         }
         Ok(result)
     }
+}
+
+/// Accept harmless empty fields on trailing chunks (such as OpenRouter usage tails)
+/// while still rejecting late content, tool calls, or conflicting finish reasons.
+fn trailing_after_finish(choice: &Value, finish: Option<&str>) -> bool {
+    let same_or_empty_reason = match choice["finish_reason"].as_str().filter(|s| !s.is_empty()) {
+        None => true,
+        Some(reason) => Some(reason) == finish,
+    };
+    if !same_or_empty_reason {
+        return false;
+    }
+    let delta = &choice["delta"];
+    if delta.is_null() {
+        return true;
+    }
+    let Some(obj) = delta.as_object() else {
+        return false;
+    };
+    let empty_str = |v: &Value| v.is_null() || v.as_str().is_some_and(str::is_empty);
+    let empty_arr = |v: &Value| v.is_null() || v.as_array().is_some_and(Vec::is_empty);
+    empty_str(&delta["content"])
+        && empty_str(&delta["reasoning"])
+        && empty_str(&delta["refusal"])
+        && empty_arr(&delta["reasoning_details"])
+        && empty_arr(&delta["tool_calls"])
+        && obj
+            .get("role")
+            .is_none_or(|v| v.is_null() || v.as_str().is_some())
 }
