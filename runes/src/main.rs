@@ -39,6 +39,11 @@ async fn main() -> Result<()> {
     let mut ui_flag: Option<String> = None;
 
     let runes_dir = settings::runes_dir();
+    let config_path = runes_dir.join("config.json");
+    let ensure_config = || {
+        settings::ensure_config(&config_path)
+            .unwrap_or_else(|e| fail(&format!("{}: {e}", config_path.display())));
+    };
     let mut args = std::env::args().skip(1).peekable();
     if matches!(args.peek().map(String::as_str), Some("login" | "logout")) {
         let action = args.next().unwrap();
@@ -55,6 +60,7 @@ async fn main() -> Result<()> {
             Some("--revoke") if action == "logout" && args.next().is_none() => true,
             _ => fail(usage),
         };
+        ensure_config();
         ext::auth::run(&runes_dir, &action, &name, revoke)
             .await
             .unwrap_or_else(|e| fail(&e.to_string()));
@@ -78,6 +84,7 @@ async fn main() -> Result<()> {
         }
     }
 
+    ensure_config();
     let mode = if rpc {
         Mode::Rpc
     } else {
@@ -88,7 +95,7 @@ async fn main() -> Result<()> {
         let configured = match flag {
             Some(cmd) if !cmd.is_empty() => Some(cmd),
             Some(_) => anyhow::bail!("--ui needs a command"),
-            None => settings::load_ui(&runes_dir.join("config.json")).map_err(|e| anyhow!(e))?,
+            None => settings::load_ui(&config_path).map_err(|e| anyhow!(e))?,
         };
         match configured {
             Some(cmd) => Mode::Launch(cmd),
@@ -113,7 +120,6 @@ async fn main() -> Result<()> {
     };
 
     // Checked before any UI starts, so a problem is one clear line in the terminal.
-    let config_path = runes_dir.join("config.json");
     let (config_model, providers) =
         settings::load_models(&config_path).unwrap_or_else(|e| fail(&e));
     let spec = config::pick(
@@ -174,7 +180,6 @@ async fn main() -> Result<()> {
         cwd: cwd.clone(),
         model: model.clone(),
     };
-    // No config file: an empty host, nothing started.
     let host = ext::Host::from_config(&runes_dir, ctx, event_tx, extensions);
     if cfg.kind == config::Kind::Extension {
         let slot = models::cache::Slot {

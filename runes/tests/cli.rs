@@ -72,6 +72,50 @@ fn finish(mut child: Child, limit: Duration) -> Output {
 }
 
 #[test]
+fn startup_creates_an_empty_config_only_when_missing_or_blank() {
+    let home = Home::new("first-run");
+    let dir = home.0.join(".runes");
+    let path = dir.join("config.json");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let help = finish(
+        home.runes(&["--help"]).spawn().unwrap(),
+        Duration::from_secs(5),
+    );
+    assert!(help.status.success() && !dir.exists());
+
+    for initial in [None, Some(""), Some(" \n\t ")] {
+        if let Some(text) = initial {
+            std::fs::write(&path, text).unwrap();
+        }
+        let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(5));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(err.contains("runes --ui runes-tui"), "{err}");
+        assert_eq!(home.sessions(), 0);
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            config,
+            json!({
+                "ui": [], "model": "", "extensions": [],
+                "providers": {}, "cache": null, "compaction": {}
+            })
+        );
+    }
+}
+
+#[test]
+fn startup_preserves_nonempty_configs_even_when_invalid() {
+    let home = Home::new("keep-config");
+    let path = home.0.join(".runes/config.json");
+    for text in [r#"{ "extensions": [] }"#, "{unfinished"] {
+        std::fs::write(&path, text).unwrap();
+        let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(5));
+        assert!(!out.status.success());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[test]
 fn without_a_ui_it_explains_and_starts_nothing() {
     let home = Home::new("no-ui");
     let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(5));
