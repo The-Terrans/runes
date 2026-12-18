@@ -11,7 +11,7 @@ mod wire;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
-use runes_protocol::provider::{Auth, Registration, Request, Text};
+use runes_protocol::provider::{Auth, LoginStage, Registration, Request, Text};
 use runes_protocol::rpc::{self, Message};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -27,6 +27,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 struct Provider {
     service: Service,
     store: Store,
+    login_progress: bool,
 }
 
 impl Provider {
@@ -46,12 +47,32 @@ impl Provider {
         json!({"protocol":1, "providers":[provider]})
     }
 
-    async fn login(&self, show: impl FnOnce(String)) -> Result<Value> {
+    async fn login(&self, id: u64, mut notify: impl FnMut(String)) -> Result<Value> {
         let revision = self.store.read()?.revision;
-        let grant = browser::authorize(show).await?;
+        let grant = browser::authorize(|url| {
+            notify(rpc::notification(
+                "provider/login_url",
+                json!({"id":id,"url":url}),
+            ));
+        })
+        .await?;
+        let mut progress = |stage: LoginStage| {
+            if self.login_progress {
+                notify(rpc::notification(
+                    "provider/login_progress",
+                    json!({"id":id,"stage":stage}),
+                ));
+            }
+        };
+        progress(LoginStage::CallbackValidated);
+        progress(LoginStage::ExchangingCodeForKey);
         let key = self.service.exchange(grant).await?;
-        let models = self.service.models(&key).await?;
+        progress(LoginStage::FetchingModels);
+        let data = self.service.fetch_models(&key).await?;
+        progress(LoginStage::FilteringModels);
+        let models = service::catalog(data)?;
         let ids: Vec<_> = models.iter().map(|m| m.id.clone()).collect();
+        progress(LoginStage::SavingCredentials);
         self.store
             .update(Some(Record {
                 revision,
@@ -67,15 +88,7 @@ impl Provider {
             return Err("Unknown provider");
         }
         match (auth, method) {
-            (true, "provider/login") => {
-                self.login(|url| {
-                    send(rpc::notification(
-                        "provider/login_url",
-                        json!({"id":id,"url":url}),
-                    ));
-                })
-                .await
-            }
+            (true, "provider/login") => self.login(id, send).await,
             (true, "provider/logout") => {
                 let had_key = self.store.update(None).await?;
                 // OpenRouter key deletion requires a management key, not this user key.
@@ -113,7 +126,7 @@ impl Provider {
         }
     }
 
-    async fn serve(self, mut input: mpsc::Receiver<Message>) {
+    async fn serve(mut self, mut input: mpsc::Receiver<Message>) {
         let mut mode = None;
         while let Some(message) = input.recv().await {
             let (id, method, params) = match message {
@@ -123,6 +136,7 @@ impl Provider {
             };
             if method == "initialize" && mode.is_none() && params["protocol"] == 1 {
                 mode = Some(params["mode"] == "auth");
+                self.login_progress = params["login_progress"] == true;
                 send(rpc::ok(id, self.registration()));
                 continue;
             }
@@ -192,5 +206,11 @@ async fn main() {
             }
         }
     });
-    Provider { service, store }.serve(rx).await;
+    Provider {
+        service,
+        store,
+        login_progress: false,
+    }
+    .serve(rx)
+    .await;
 }

@@ -57,7 +57,7 @@ impl Service {
         Ok(key.into())
     }
 
-    pub async fn models(&self, key: &str) -> Result<Vec<Model>> {
+    pub async fn fetch_models(&self, key: &str) -> Result<Value> {
         // With no limit or offset the API returns the full list for this user's preferences.
         let response = self
             .client
@@ -70,7 +70,7 @@ impl Service {
         if !response.status().is_success() {
             return Err("Cannot list OpenRouter models");
         }
-        catalog(response.json().await.map_err(|_| CATALOG)?)
+        response.json().await.map_err(|_| CATALOG)
     }
 
     pub async fn chat(&self, key: &str, body: &Value) -> Result<Response> {
@@ -97,7 +97,7 @@ impl Service {
     }
 }
 
-fn catalog(data: Value) -> Result<Vec<Model>> {
+pub fn catalog(data: Value) -> Result<Vec<Model>> {
     let mut models = Vec::new();
     let mut seen = HashSet::new();
     for entry in data["data"].as_array().ok_or(CATALOG)? {

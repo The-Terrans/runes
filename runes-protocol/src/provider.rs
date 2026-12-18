@@ -21,6 +21,18 @@ pub enum Auth {
     Browser,
 }
 
+/// Ordered stages for optional `provider/login_progress` notifications. The CLI
+/// supplies the display text so an extension cannot accidentally print credentials.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginStage {
+    CallbackValidated,
+    ExchangingCodeForKey,
+    FetchingModels,
+    FilteringModels,
+    SavingCredentials,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Model {
     pub id: String,

@@ -15,6 +15,7 @@ for line in sys.stdin:
     if method == 'initialize':
         if p.get('mode') == 'auth':
             assert 'session_id' not in p and 'model' not in p
+            progress = p.get('login_progress', False)
         reg = dict(name='mock', models=[dict(id='a/b', context_tokens=128000)])
         if not os.getenv('NO_AUTH'):
             reg['auth'] = 'browser'
@@ -25,11 +26,18 @@ for line in sys.stdin:
         url = os.getenv('URL', 'https://example.org/authorize?state=private')
         send(method='provider/login_url', params=dict(id=i+100, url='https://wrong.example'))
         send(method='provider/login_url', params=dict(id=i, url=url))
+        if os.getenv('LOGIN_STAGES'):
+            assert progress is True
+            send(method='provider/login_progress', params=dict(id=i+1, stage='saving_credentials'))
+            for stage in ['callback_validated', 'exchanging_code_for_key', 'private\x1b[2J',
+                          'fetching_models', 'fetching_models', 'filtering_models', 'saving_credentials']:
+                send(method='provider/login_progress', params=dict(id=i, stage=stage, message='secret'))
         if os.getenv('DENIED'):
             send(id=i, error=dict(code=-32000, message='private error'))
         else:
             send(id=i, result=dict(model_ids=['fresh']) if os.getenv('CATALOG') else {})
     elif method == 'provider/logout':
+        assert not progress
         if p.get('revoke'):
             send(id=i, result=dict(revoked=not os.getenv('OFFLINE')))
         else:
@@ -73,6 +81,34 @@ fn browser_login_and_logout_start_only_the_named_child_without_a_ui() {
     }
     assert_eq!(home.sessions(), 0);
     assert!(!home.0.join("work/started").exists());
+    assert!(!home.0.join(".runes/logs").exists());
+}
+
+#[test]
+fn login_shows_only_known_stages_in_order_and_waits_for_success() {
+    let home = setup("ext-progress");
+    for failed in [false, true] {
+        let mut cmd = home.runes(&["login", "mock"]);
+        cmd.env("LOGIN_STAGES", "yes");
+        if failed {
+            cmd.env("DENIED", "yes");
+        }
+        let out = run(&mut cmd);
+        assert_eq!(out.status.success(), !failed);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let mut expected = vec![
+            "Authorization callback validated.",
+            "Exchanging authorization code for an API key…",
+            "Fetching available models…",
+            "Filtering unsupported models…",
+            "Saving credentials and models…",
+        ];
+        if !failed {
+            expected.extend(["Signed in to mock.", "mock/a/b"]);
+        }
+        assert_eq!(stdout.lines().skip(2).collect::<Vec<_>>(), expected);
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("secret"));
+    }
     assert!(!home.0.join(".runes/logs").exists());
 }
 

@@ -69,7 +69,12 @@ async fn mock(steps: Vec<Step>) -> (Fixture, tokio::task::JoinHandle<Vec<Value>>
         }
         requests
     });
-    (Fixture(Provider { service, store }), task)
+    let provider = Provider {
+        service,
+        store,
+        login_progress: true,
+    };
+    (Fixture(provider), task)
 }
 
 fn record() -> Record {
