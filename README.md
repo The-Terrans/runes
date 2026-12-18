@@ -1,6 +1,8 @@
 # runes — rust harness
 
-A small coding agent in Rust. `runes` is the engine and `runes-tui` is its terminal UI.
+A small coding agent in Rust. This repo holds the `runes` engine and shared `runes-protocol` crate.
+The terminal UI (`runes-tui`) and standalone provider extensions (`runes-chatgpt`, `runes-openrouter`)
+live in [The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions).
 No language runtime or `node_modules` required.
 
 **Workspace version: 0.6.0.** Use OpenAI, Anthropic, Gemini, an OpenAI-compatible server or a
@@ -11,28 +13,28 @@ See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out
 
 ## Install and run
 
-Build the engine and UI from the repository root:
+Build the engine from this repository root:
 
 ```sh
 cargo install --locked --path runes
-cargo install --locked --path runes-tui
 ```
 
+Install `runes-tui` (and optional provider extensions) from
+[The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions).
+
 Alternatively, download the [latest published release](https://github.com/The-Terrans/runes/releases/latest)
-(static Linux x86_64 binaries) into `~/.local/bin`. Releases can lag behind `main`. The repo is
+(static Linux x86_64 binary) into `~/.local/bin`. Releases can lag behind `main`. The repo is
 private, so this uses the GitHub CLI (`gh auth login` once):
 
 ```sh
 mkdir -p ~/.local/bin
 gh release download --repo The-Terrans/runes --pattern 'runes-x86_64-unknown-linux-musl.tar.gz' -O - \
-  | tar -xz -C ~/.local/bin --strip-components=1 \
-      runes-x86_64-unknown-linux-musl/runes runes-x86_64-unknown-linux-musl/runes-tui
+  | tar -xz -C ~/.local/bin --strip-components=1 runes-x86_64-unknown-linux-musl/runes
 ```
 
-The download above extracts only the engine and UI. Starting with the 0.6.0 release archive,
-add `runes-x86_64-unknown-linux-musl/runes-openrouter` or `runes-x86_64-unknown-linux-musl/runes-chatgpt`
-to the `tar` file list for the corresponding browser login.
-`.github/workflows/release.yml` builds the archive when a version tag is pushed.
+`.github/workflows/release.yml` builds the engine archive when a version tag is pushed.
+Prebuilt `runes-tui`, `runes-openrouter`, and `runes-chatgpt` binaries are published from
+[The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions/releases/latest).
 
 On startup, runes creates `~/.runes/config.json` if it's missing or fills it in if it's blank
 (empty or whitespace only). It never overwrites a nonempty config. The default is:
@@ -107,10 +109,10 @@ Use an OpenRouter account without copying an API key or buying a ChatGPT subscri
 If you already configured `providers.openrouter` with `kind: "openai"`, choose either that
 connection or this extension. Rename the API connection before enabling both.
 
-1. Install the provider alongside the 0.6.0 engine:
+1. Install the provider from [The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions) alongside the 0.6.0 engine:
 
    ```sh
-   cargo install --locked --path runes-openrouter
+   cargo install --locked --path /path/to/runes-extensions/runes-openrouter
    ```
 
 2. For a new `~/.runes/config.json`, use this example. For an existing config, append only
@@ -149,10 +151,10 @@ can issue another key; it doesn't revoke an earlier one.
 
 ### ChatGPT plan
 
-1. Use the 0.6.0 engine and install the optional provider if it is not already on your `PATH`:
+1. Use the 0.6.0 engine and install the optional provider from [The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions) if it is not already on your `PATH`:
 
    ```sh
-   cargo install --locked --path runes-chatgpt
+   cargo install --locked --path /path/to/runes-extensions/runes-chatgpt
    ```
 
 2. For a new `~/.runes/config.json`, use the example below. If you already have a config,
@@ -289,11 +291,11 @@ Without a known window there is no automatic compaction, and runes says so once.
 ## Test
 
 ```sh
-cargo test --workspace                       # engine, UI server, CLI, protocol, TUI (needs python3)
+cargo test --workspace                       # engine, UI server, CLI, protocol (needs python3)
 cargo build
 python3 scripts/mock_provider.py &           # fake OpenAI, Anthropic and Gemini on :8799
 # with "providers": {"openai": {"base_url": "http://127.0.0.1:8799/v1"}} in ~/.runes/config.json:
-./target/debug/runes -m openai/mock --ui ./target/debug/runes-tui
+./target/debug/runes -m openai/mock --ui runes-tui
 ```
 
 With the mock running, any prompt triggers a `read Cargo.toml` tool call, a prompt containing
@@ -304,7 +306,7 @@ next step compact.
 
 ## Layout
 
-A Cargo workspace with five crates:
+A Cargo workspace with two crates:
 
 ```
 runes/                 the engine binary
@@ -320,12 +322,12 @@ runes/                 the engine binary
   src/session/         JSONL logs: ids, per-project folders, append, --continue / --resume
   src/settings.rs      ~/.runes/config.json
   tests/cli.rs         the binary: finding the UI, --rpc, launching a UI
-runes-tui/             the terminal UI binary: socket client, app state, input editor, drawing
 runes-protocol/        shared messages and JSON-RPC framing (no I/O, no tokio)
-runes-chatgpt/         optional standalone provider: browser login, refresh and Responses API
-runes-openrouter/      optional standalone provider: browser login, catalog and Chat Completions
 examples/extensions/   guard.py, notify_done.py, work_hours.py
 ```
+
+The first-party UI and provider extensions (`runes-tui`, `runes-chatgpt`, `runes-openrouter`) live in
+[The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions).
 
 The agent runs in its own task and never prints. Its events go to the UI server, which sends them
 to the one UI over the socket, and to extensions, each from its own queue.
