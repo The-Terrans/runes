@@ -86,7 +86,7 @@ as `openai`'s `base_url` or as a provider of its own
 | `-h, --help` | usage |
 
 In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
-`/login [provider]`, `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+`/login [provider]`, `/model [provider/model]`, `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
 
 ### Sign in from runes-tui
 
@@ -97,8 +97,9 @@ In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/comp
 3. Open the displayed link on the same machine. Return to the TUI for progress and confirmation.
    Esc cancels the picker or login. The link disappears when the request ends.
 
-Signing in doesn't switch the session's model. To use a different model, start runes with `-m`.
-Logout remains a CLI command.
+Signing in doesn't switch the session's model. Use `/model` to pick from registered provider models
+(type to filter, or run `/model <provider/model>` directly), or start runes with `-m`. Logout
+remains a CLI command.
 
 ### OpenRouter browser login
 

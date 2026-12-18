@@ -46,6 +46,9 @@ pub struct Host {
     exts: Vec<Arc<Ext>>,
     /// Same order as `exts`, for starting an isolated login process.
     configs: Vec<crate::settings::ExtConfig>,
+    runes_dir: PathBuf,
+    /// Post-login catalog updates for providers that signed in during this session.
+    provider_models: Mutex<HashMap<String, Vec<String>>>,
     ctx: Ctx,
     /// Cleared when the engine stops, so the UI sees its event channel close.
     events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
@@ -64,13 +67,21 @@ pub fn now_ms() -> u64 {
 
 impl Host {
     /// A host with no extensions.
+    #[cfg(test)]
     pub fn empty(events: mpsc::UnboundedSender<Event>) -> Arc<Host> {
-        Arc::new(Self::new(Vec::new(), Vec::new(), Ctx::default(), events))
+        Arc::new(Self::new(
+            Vec::new(),
+            Vec::new(),
+            PathBuf::new(),
+            Ctx::default(),
+            events,
+        ))
     }
 
     fn new(
         exts: Vec<Arc<Ext>>,
         configs: Vec<crate::settings::ExtConfig>,
+        runes_dir: PathBuf,
         ctx: Ctx,
         events: mpsc::UnboundedSender<Event>,
     ) -> Host {
@@ -78,6 +89,8 @@ impl Host {
         Host {
             exts,
             configs,
+            runes_dir,
+            provider_models: Mutex::new(HashMap::new()),
             ctx,
             events: Mutex::new(Some(events)),
             registry: OnceLock::new(),
@@ -108,7 +121,13 @@ impl Host {
             let _ = events.send(Event::Error(format!("config: {w}")));
         }
         if cfgs.is_empty() {
-            return Self::empty(events);
+            return Arc::new(Self::new(
+                Vec::new(),
+                Vec::new(),
+                runes_dir.to_path_buf(),
+                ctx,
+                events,
+            ));
         }
 
         let logs = runes_dir.join("logs");
@@ -128,7 +147,7 @@ impl Host {
             pipes.push(io);
         }
 
-        let host = Arc::new(Self::new(exts, cfgs, ctx, events));
+        let host = Arc::new(Self::new(exts, cfgs, runes_dir.to_path_buf(), ctx, events));
         for (i, io) in pipes.into_iter().enumerate() {
             let Some((stdin, stdout)) = io else { continue };
             let ext = &host.exts[i];
@@ -183,6 +202,14 @@ impl Host {
     pub async fn ready(&self) {
         let mut rx = self.ready.subscribe();
         let _ = rx.wait_for(|r| *r).await;
+    }
+
+    pub fn runes_dir(&self) -> &Path {
+        &self.runes_dir
+    }
+
+    pub fn extension_configs(&self) -> &[crate::settings::ExtConfig] {
+        &self.configs
     }
 
     /// The engine is gone: let the UI see its event channel close.

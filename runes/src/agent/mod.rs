@@ -44,6 +44,7 @@ pub struct Agent {
     settled: Arc<Mutex<Vec<Msg>>>,
     /// Token counts and the context window, for compaction.
     compaction: compact::State,
+    compaction_enabled: bool,
 }
 
 /// Process commands until every sender is dropped. While a prompt or `/command`
@@ -68,6 +69,14 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
             }
             Command::Clear => {
                 agent.clear().await;
+                continue;
+            }
+            Command::SwitchModel {
+                cfg,
+                compaction,
+                reply,
+            } => {
+                agent.switch_model(cfg, compaction, reply).await;
                 continue;
             }
             Command::Prompt { text, cancel } => {
@@ -132,7 +141,35 @@ impl Agent {
             host,
             settled,
             compaction,
+            compaction_enabled: false,
         }
+    }
+
+    async fn switch_model(
+        &mut self,
+        cfg: Config,
+        compaction: compact::Settings,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    ) {
+        let spec = cfg.spec();
+        if let Err(e) = self.session.append_model(&spec).await {
+            self.emit(Event::Notice(format!("session write failed: {e:#}")));
+        }
+        let settings = if self.compaction_enabled {
+            compaction
+        } else {
+            compact::Settings::off()
+        };
+        self.compaction
+            .switch_model(settings, &cfg, self.session.history());
+        self.cfg = cfg;
+        self.emit(Event::ModelChanged {
+            model: spec.clone(),
+        });
+        let _ = reply.send(Ok(RunReply {
+            text: Some(format!("Switched model to {spec}.")),
+            turn: false,
+        }));
     }
 
     /// The conversation as of the last turn boundary, without the system prompt.

@@ -5,6 +5,7 @@
 mod launch;
 mod login;
 mod mirror;
+mod model;
 mod outbox;
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,7 @@ where
         host: engine.host.clone(),
         cwd: engine.cwd.clone(),
         login: None,
+        picker: None,
         outbox: outbox.clone(),
         commands: engine.commands.clone(),
         mirror: Mirror::default(),
@@ -119,7 +121,20 @@ where
                 _ => break, // the UI disconnected
             },
             reply = async { (&mut s.command.as_mut().unwrap().1).await }, if s.command.is_some() => {
+                // Deliver events emitted before the command replied (e.g. `model_changed`),
+                // while keeping any subsequent `turn_start` after the reply as required.
+                let mut deferred = None;
+                while let Ok(ev) = events.try_recv() {
+                    if matches!(ev, Event::TurnStart { .. }) {
+                        deferred = Some(ev);
+                        break;
+                    }
+                    s.on_event(ev);
+                }
                 s.on_command_reply(reply);
+                if let Some(ev) = deferred {
+                    s.on_event(ev);
+                }
             }
             _ = outbox.dead() => {
                 s.log("UI stopped reading (more than 10 MB waiting) or its pipe broke; disconnecting");
@@ -132,8 +147,8 @@ where
     if let Some(cancel) = s.busy.take() {
         let _ = cancel.send(true);
     }
-    if let Some(login) = s.login.take() {
-        let _ = login.task.await;
+    if let Some(task) = s.login.take() {
+        let _ = task.await;
     }
     outbox.close();
     let _ = tokio::time::timeout(FLUSH_GRACE, writer).await;
@@ -148,7 +163,9 @@ enum Flow {
 struct Server {
     host: Arc<Host>,
     cwd: PathBuf,
-    login: Option<login::Login>,
+    login: Option<tokio::task::JoinHandle<()>>,
+    /// Active engine-owned `ui/select` picker (for `/login` or `/model`).
+    picker: Option<(u64, oneshot::Sender<Option<String>>)>,
     outbox: Arc<Outbox>,
     commands: mpsc::Sender<Command>,
     mirror: Mirror,
@@ -181,6 +198,7 @@ impl Server {
             Event::ToolEnd { id, ok, summary } => wire::Event::ToolEnd { id, ok, summary },
             Event::Notice(text) => wire::Event::Notice { text },
             Event::Error(text) => wire::Event::Error { text },
+            Event::ModelChanged { model } => wire::Event::ModelChanged { model },
             Event::TurnEnd { elapsed, outcome } => {
                 self.busy = None;
                 wire::Event::TurnEnd {
@@ -255,6 +273,12 @@ impl Server {
                 (_, Err(e)) => Err(e),
                 (false, Ok(p)) if p.name == "login" => {
                     match self.start_login(id.clone(), &p.args) {
+                        Ok(()) => return Flow::Go,
+                        Err(e) => Err(e),
+                    }
+                }
+                (false, Ok(p)) if p.name == "model" => {
+                    match self.start_model(id.clone(), &p.args).await {
                         Ok(()) => return Flow::Go,
                         Err(e) => Err(e),
                     }
@@ -371,6 +395,27 @@ impl Server {
         }
     }
 
+    fn ask_select(
+        &mut self,
+        title: &str,
+        options: Vec<String>,
+    ) -> oneshot::Receiver<Option<String>> {
+        let picker_id = self.next_id;
+        self.next_id += 1;
+        self.outbox.line(rpc::request(
+            picker_id,
+            method::SELECT,
+            SelectParams {
+                title: title.into(),
+                options,
+                from: "runes".into(),
+            },
+        ));
+        let (tx, rx) = oneshot::channel();
+        self.picker = Some((picker_id, tx));
+        rx
+    }
+
     fn on_command_reply(
         &mut self,
         reply: Result<Result<RunReply, String>, oneshot::error::RecvError>,
@@ -379,6 +424,7 @@ impl Server {
             return;
         };
         self.login = None;
+        self.picker = None;
         let reply = reply.unwrap_or_else(|_| Err("the engine stopped".into()));
         // A turn that follows keeps us busy until its turn_end.
         if !matches!(reply, Ok(RunReply { turn: true, .. })) {
@@ -395,8 +441,13 @@ impl Server {
 
     /// The UI's answer to a `ui/confirm` or `ui/select` we sent.
     async fn on_answer(&mut self, id: Value, result: Result<Value, String>) {
-        if self.login.as_mut().is_some_and(|l| l.answer(&id, &result)) {
-            return;
+        if let Some((picker_id, _)) = &self.picker {
+            if id.as_u64() == Some(*picker_id) {
+                let (_, tx) = self.picker.take().unwrap();
+                let choice = result.as_ref().ok().and_then(|v| v["choice"].as_str());
+                let _ = tx.send(choice.map(String::from));
+                return;
+            }
         }
         let Some((host_id, request)) = id.as_u64().and_then(|i| self.ui_requests.remove(&i)) else {
             self.log(&format!("reply with unknown id {id}, ignored"));

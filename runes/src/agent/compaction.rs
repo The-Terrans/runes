@@ -22,6 +22,7 @@ impl Agent {
     /// Turn on automatic compaction with these settings. Without this call, only
     /// counts are tracked.
     pub fn enable_compaction(&mut self, settings: Settings) {
+        self.compaction_enabled = true;
         self.compaction
             .start(settings, &self.cfg, self.session.history());
     }

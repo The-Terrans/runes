@@ -21,6 +21,67 @@ impl Host {
         self.registered(name).await.map(|(_, r)| r)
     }
 
+    /// Record models discovered after an in-session `/login` so `/model` and streaming see them.
+    pub fn set_provider_models(&self, provider: &str, models: Vec<String>) {
+        if !models.is_empty() {
+            self.provider_models
+                .lock()
+                .unwrap()
+                .insert(provider.to_string(), models);
+        }
+    }
+
+    /// Every `provider/model` offered by currently running provider extensions.
+    pub fn provider_models(&self) -> Vec<String> {
+        let overrides = self.provider_models.lock().unwrap();
+        let mut out = Vec::new();
+        for ext in &self.exts {
+            if !ext.running() {
+                continue;
+            }
+            let Some(provider) = ext.spec.get().and_then(|s| s.provider.as_ref()) else {
+                continue;
+            };
+            if let Some(ids) = overrides.get(&provider.name) {
+                for id in ids {
+                    out.push(format!("{}/{id}", provider.name));
+                }
+            } else if let Some(models) = &provider.models {
+                for m in models {
+                    out.push(format!("{}/{}", provider.name, m.id));
+                }
+            }
+        }
+        out
+    }
+
+    /// Verify that a provider extension is running and, if it has a catalog, lists `model`.
+    /// Call after `ready()` has completed.
+    pub fn provider_model_allowed(&self, provider: &str, model: &str) -> Result<()> {
+        let registration = self
+            .exts
+            .iter()
+            .find(|e| e.name == provider && e.running())
+            .and_then(|e| e.spec.get()?.provider.as_ref())
+            .ok_or_else(|| anyhow!("provider {provider} is not registered or stopped running"))?;
+        self.check_model(provider, registration, model)
+    }
+
+    fn check_model(&self, provider: &str, registration: &Registration, model: &str) -> Result<()> {
+        if let Some(ids) = self.provider_models.lock().unwrap().get(provider) {
+            ensure!(
+                ids.iter().any(|id| id == model),
+                "unknown model {provider}/{model}"
+            );
+        } else if let Some(models) = &registration.models {
+            ensure!(
+                models.iter().any(|m| m.id == model),
+                "unknown model {provider}/{model}"
+            );
+        }
+        Ok(())
+    }
+
     pub async fn stream_provider(
         &self,
         provider: &str,
@@ -33,12 +94,7 @@ impl Host {
             .registered(provider)
             .await
             .ok_or_else(|| anyhow!("provider {provider} is not registered or stopped running"))?;
-        if let Some(models) = &registration.models {
-            ensure!(
-                models.iter().any(|m| m.id == model),
-                "unknown model {provider}/{model}"
-            );
-        }
+        self.check_model(provider, registration, model)?;
         let params = serde_json::to_value(Request {
             provider: provider.into(),
             model: model.into(),
