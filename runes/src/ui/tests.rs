@@ -1,6 +1,8 @@
 //! The UI server end to end: a real engine with the fake provider, and the test
 //! playing the UI over an in-memory pipe.
 
+mod login;
+
 use std::time::Instant;
 
 use runes_protocol::{Msg, Role};
@@ -197,6 +199,7 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
         json!([
             {"name": "clear", "description": "Drop the conversation and start over; the session log keeps it", "from": "runes"},
             {"name": "compact", "description": "Summarise the older conversation now", "from": "runes", "args": "[focus]"},
+            {"name": "login", "description": "Sign in through a provider extension", "from": "runes", "args": "[provider]"},
             {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
         ])
     );
@@ -384,7 +387,7 @@ async fn commands_are_listed_in_hello_and_reply_then_start_a_turn() {
     let commands = hello["params"]["commands"].as_array().unwrap();
     assert_eq!(commands[0]["from"], "runes", "runes' own come first");
     assert_eq!(
-        commands[3..],
+        commands[commands::ENGINE.len()..],
         [
             json!({"name": "deploy", "description": "Deploy", "from": "ops"}),
             json!({"name": "status", "description": "Status", "from": "ops"})

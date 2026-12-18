@@ -2,7 +2,7 @@
 //! Reading and writing run in their own tasks, so the screen never waits on the socket.
 
 use runes_protocol::rpc::{self, code, Message};
-use runes_protocol::ui::{method, Broadcast, ConfirmParams, NotifyParams, SelectParams};
+use runes_protocol::ui::{method, Broadcast, ConfirmParams, LoginUrl, NotifyParams, SelectParams};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -21,6 +21,11 @@ pub enum Incoming {
         question: Question,
     },
     Notify(NotifyParams),
+    LoginUrl {
+        id: u64,
+        provider: String,
+        url: String,
+    },
     /// The reply to one of our requests.
     Reply {
         id: u64,
@@ -101,6 +106,19 @@ fn classify(line: &str) -> Result<Option<Incoming>, Refusal> {
                 Ok(b) => Incoming::Event(b),
                 // An event type from a newer runes: skip it.
                 Err(_) => return Ok(None),
+            }
+        }
+        Message::Notification { method, params } if method == method::LOGIN_URL => {
+            let Ok(link) = serde_json::from_value::<LoginUrl>(params) else {
+                return Ok(None);
+            };
+            let Some(id) = link.id.as_u64() else {
+                return Ok(None);
+            };
+            Incoming::LoginUrl {
+                id,
+                provider: link.provider,
+                url: link.url,
             }
         }
         Message::Notification { method, params } if method == method::NOTIFY => {

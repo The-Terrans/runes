@@ -22,6 +22,8 @@ pub enum Entry {
         state: ToolState,
     },
     Notice(String),
+    /// Visible only while the login request is pending.
+    LoginUrl(String),
     Error(String),
     TurnEnd(String),
     /// A question from an extension.
@@ -42,7 +44,7 @@ pub enum Action {
     Cancel,
     Quit,
     Slash(Slash),
-    /// Run an extension's `/command`.
+    /// Run a `/command` advertised by the engine.
     Run {
         name: String,
         args: String,
@@ -256,6 +258,18 @@ impl App {
         self.scroll.follow = true;
     }
 
+    pub fn login_url(&mut self, provider: &str, url: &str) {
+        self.entries.push(Entry::LoginUrl(sanitize(&format!(
+            "Sign in to {provider} · open this link in your browser · Esc cancels\n{url}"
+        ))));
+        self.scroll.follow = true;
+    }
+
+    pub(super) fn clear_login(&mut self) {
+        self.entries.retain(|e| !matches!(e, Entry::LoginUrl(_)));
+        self.pending.retain(|q| q.from != "runes");
+    }
+
     /// `ui/notify` from an extension.
     pub fn notify(&mut self, from: &str, level: &str, text: &str) {
         let line = sanitize(&format!("{from}: {text}"));
@@ -268,6 +282,7 @@ impl App {
 
     /// The connection to runes is gone; never leave the UI stuck on "working".
     pub fn disconnected(&mut self) {
+        self.clear_login();
         self.busy = None;
         self.entries.push(Entry::Error("runes stopped".into()));
     }
@@ -280,6 +295,7 @@ impl App {
 
     /// runes answered a `/command`. If a turn follows, its `turn_start` marks us busy again.
     pub fn command_done(&mut self, result: Result<Option<String>, String>) {
+        self.flash = None;
         self.busy = None;
         match result {
             Err(e) => self.entries.push(Entry::Error(sanitize(&e))),

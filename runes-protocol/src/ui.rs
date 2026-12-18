@@ -21,6 +21,7 @@ pub mod method {
     pub const CONFIRM: &str = "ui/confirm";
     pub const SELECT: &str = "ui/select";
     pub const NOTIFY: &str = "ui/notify";
+    pub const LOGIN_URL: &str = "ui/login_url";
 }
 
 /// The `params` of an `event` notification: `{"type": ..., "ts": ..., ...fields}`.
@@ -198,6 +199,14 @@ pub struct SelectParams {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct SelectReply {
     pub choice: Option<String>,
+}
+
+/// Temporary link for the requesting UI only. Never persist it or replay it in a snapshot.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct LoginUrl {
+    pub id: Value,
+    pub provider: String,
+    pub url: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

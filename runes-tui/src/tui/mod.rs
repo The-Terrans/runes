@@ -2,6 +2,8 @@
 
 pub mod app;
 mod input;
+#[cfg(test)]
+mod login_tests;
 mod view;
 mod wrap;
 
@@ -43,6 +45,7 @@ pub async fn run(client: Client, incoming: mpsc::UnboundedReceiver<Incoming>) ->
 enum Sent {
     Prompt,
     Command,
+    Login,
     Clear,
     /// cancel, quit: nothing to do with the reply.
     Other,
@@ -113,13 +116,23 @@ impl Loop {
             Incoming::Event(b) => app.apply(b.event),
             Incoming::Question { id, from, question } => app.question(id, from, question),
             Incoming::Notify(n) => app.notify(&n.from, &n.level, &n.text),
+            Incoming::LoginUrl { id, provider, url } => {
+                if matches!(self.sent.get(&id), Some(Sent::Login)) {
+                    app.login_url(&provider, &url);
+                }
+            }
             Incoming::Reply { id, result } => match (self.sent.remove(&id), result) {
                 (Some(Sent::Prompt), Err(e)) => app.refused(&e),
-                (Some(Sent::Command), r) => app.command_done(r.map(|v| {
-                    serde_json::from_value::<CommandResult>(v)
-                        .ok()
-                        .and_then(|c| c.text)
-                })),
+                (Some(kind @ (Sent::Command | Sent::Login)), r) => {
+                    if matches!(kind, Sent::Login) {
+                        app.clear_login();
+                    }
+                    app.command_done(r.map(|v| {
+                        serde_json::from_value::<CommandResult>(v)
+                            .ok()
+                            .and_then(|c| c.text)
+                    }));
+                }
                 (Some(Sent::Clear), Ok(_)) => {
                     app.entries.clear();
                     app.entries.push(Entry::Notice(
@@ -151,11 +164,12 @@ impl Loop {
                     format!("/{name} {args}")
                 };
                 app.start_turn(line);
-                self.send(
-                    method::COMMAND,
-                    json!({ "name": name, "args": args }),
-                    Sent::Command,
-                );
+                let kind = if name == "login" {
+                    Sent::Login
+                } else {
+                    Sent::Command
+                };
+                self.send(method::COMMAND, json!({ "name": name, "args": args }), kind);
             }
             Action::Answer { id, reply } => self.client.answer(id, reply),
             Action::Cancel => {

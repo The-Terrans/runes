@@ -85,7 +85,7 @@ One rule decides where a feature goes:
 |---|---|
 | block `rm -rf`, a `jira_search` tool, `/deploy` | extension |
 | `/clear`, `/quit` | engine |
-| ChatGPT or OpenRouter browser login and model requests | `runes-chatgpt` or `runes-openrouter` extension; the engine routes CLI login and logout |
+| ChatGPT or OpenRouter browser login and model requests | `runes-chatgpt` or `runes-openrouter` extension; the engine routes CLI login/logout and TUI `/login` |
 | `/tree`, `/help`, a turn timer, keyboard shortcuts | UI |
 | desktop notification when a turn ends | extension (a side effect, not drawing) |
 
@@ -144,8 +144,8 @@ system section changes. A block (including a blocking timeout) leaves `fresh` fo
 ### Provider requests (0.6)
 
 A provider extension registers its own name in `initialize`. The engine sends `provider/stream`
-for one model reply, including compaction summaries. Login and logout use a separate CLI-only
-process. These are [provider requests](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md), not new hooks
+for one model reply, including compaction summaries. CLI login/logout and TUI `/login` use a
+separate authentication process. These are [provider requests](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md), not new hooks
 or UI commands. A provider failure ends the request; it never switches billing to an API key.
 
 ### Gap between built and designed
@@ -176,7 +176,7 @@ or UI commands. A provider failure ends the request; it never switches billing t
       and `block` instead of `context`
       (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
 - [x] **0.6.0** — [provider extensions](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md): registration,
-      streaming and CLI login/logout for ChatGPT and OpenRouter. Tested offline.
+      streaming, CLI login/logout and TUI `/login` for ChatGPT and OpenRouter. Tested offline.
       - [ ] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
             with live ChatGPT and OpenRouter accounts before release.
 - [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can

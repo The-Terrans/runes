@@ -86,7 +86,19 @@ as `openai`'s `base_url` or as a provider of its own
 | `-h, --help` | usage |
 
 In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
-`/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+`/login [provider]`, `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+
+### Sign in from runes-tui
+
+1. Enable a browser provider in `~/.runes/config.json` before starting runes. See
+   [OpenRouter](#openrouter-browser-login) or [ChatGPT](#chatgpt-plan) below.
+2. Type `/login` while idle. Pick a provider with ↑/↓ and Enter, or skip the picker with
+   `/login openrouter` or `/login chatgpt`.
+3. Open the displayed link on the same machine. Return to the TUI for progress and confirmation.
+   Esc cancels the picker or login. The link disappears when the request ends.
+
+Signing in doesn't switch the session's model. To use a different model, start runes with `-m`.
+Logout remains a CLI command.
 
 ### OpenRouter browser login
 

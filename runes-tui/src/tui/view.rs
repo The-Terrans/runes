@@ -191,6 +191,12 @@ pub fn transcript_lines(entries: &[Entry], cols: usize) -> Vec<Line<'static>> {
                 }
                 out.push(Line::from(spans));
             }
+            Entry::LoginUrl(text) => {
+                // No indentation or inserted spaces inside the link when selecting across rows.
+                for l in wrap(text, cols) {
+                    out.push(Line::styled(l, Style::new().fg(Color::Cyan)));
+                }
+            }
             Entry::Notice(text) => {
                 for l in wrap(text, cols - 2) {
                     out.push(Line::styled(format!("  {l}"), dim()));
