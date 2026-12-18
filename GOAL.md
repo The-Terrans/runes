@@ -176,8 +176,8 @@ or UI commands. A provider failure ends the request; it never switches billing t
       and `block` instead of `context`
       (see [docs/0.5-PROVIDER_DESIGN.md](docs/0.5-PROVIDER_DESIGN.md))
 - [x] **0.6.0** — [provider extensions](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md): registration,
-      streaming, CLI login/logout and TUI `/login` for ChatGPT and OpenRouter. Tested offline.
-      - [ ] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
+      streaming, CLI login/logout and TUI `/login` for ChatGPT and OpenRouter.
+      - [x] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
             with live ChatGPT and OpenRouter accounts before release.
 - [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)

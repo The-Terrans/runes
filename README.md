@@ -6,8 +6,7 @@ live in [The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-exte
 No language runtime or `node_modules` required.
 
 **Workspace version: 0.6.0.** Use OpenAI, Anthropic, Gemini, an OpenAI-compatible server or a
-provider extension. The optional [OpenRouter](#openrouter-browser-login) and [ChatGPT](#chatgpt-plan)
-extensions have passed offline tests; live account verification is pending.
+provider extension such as [OpenRouter](#openrouter-browser-login) or [ChatGPT](#chatgpt-plan).
 
 See [GOAL.md](GOAL.md) for what this is supposed to be, what is deliberately out of scope, and what "done" means.
 
@@ -334,6 +333,5 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **Before releasing 0.6.0:** [verify both provider extensions with live accounts](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks).
-2. **0.7 — Background mode:** keep a session running and reattach a UI later.
-3. **0.8 — Multiple clients:** connect several UIs to one session.
+1. **0.7 — Background mode:** keep a session running and reattach a UI later.
+2. **0.8 — Multiple clients:** connect several UIs to one session.
