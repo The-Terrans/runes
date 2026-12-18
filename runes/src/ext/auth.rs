@@ -4,6 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, ensure, Result};
+use runes_protocol::provider::LoginStage;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{handshake, Ext, Fail, PROTOCOL, SHUTDOWN_GRACE};
@@ -31,8 +33,11 @@ pub async fn run(dir: &Path, action: &str, name: &str, revoke: bool) -> Result<(
     let (stdin, stdout) = pipes.ok_or_else(|| anyhow!("could not start extension {name}"))?;
     ext.spawn_writer(stdin);
     ext.spawn_reader(stdout, |_, _, _| {});
-    let init = json!({"protocol": PROTOCOL, "runes_version": env!("CARGO_PKG_VERSION"),
-                      "mode": "auth", "cwd": cwd});
+    let mut init = json!({"protocol": PROTOCOL, "runes_version": env!("CARGO_PKG_VERSION"),
+                          "mode": "auth", "cwd": cwd});
+    if action == "login" {
+        init["login_progress"] = json!(true);
+    }
     let result = tokio::select! {
         _ = tokio::signal::ctrl_c() => Err(anyhow!("{action} cancelled")),
         r = authenticate(&ext, init, action, revoke) => r,
@@ -53,12 +58,23 @@ async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Res
     let login = action == "login";
     let limit = Duration::from_secs(if login { 300 } else { 10 });
     let mut shown = false;
+    let mut last_stage = None;
     let method = format!("provider/{action}");
     let mut params = json!({"provider": name});
     if revoke {
         params["revoke"] = json!(true);
     }
     let request = ext.stream(&method, params, limit, |method, params| {
+        if login && shown && method == "provider/login_progress" {
+            // Ignore unknown stages from newer providers. Never print raw auth payloads.
+            if let Ok(stage) = LoginStage::deserialize(&params["stage"]) {
+                if Some(stage) > last_stage {
+                    println!("{}", login_message(stage));
+                    last_stage = Some(stage);
+                }
+            }
+            return Ok(());
+        }
         let url = params["url"].as_str().unwrap_or_default();
         if !login || shown || method != "provider/login_url" || !valid_url(url) {
             return Err(Fail::Error("invalid login URL".into()));
@@ -99,6 +115,16 @@ async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Res
         println!("Signed out of {name} locally.");
     }
     Ok(())
+}
+
+fn login_message(stage: LoginStage) -> &'static str {
+    match stage {
+        LoginStage::CallbackValidated => "Authorization callback validated.",
+        LoginStage::ExchangingCodeForKey => "Exchanging authorization code for an API key…",
+        LoginStage::FetchingModels => "Fetching available models…",
+        LoginStage::FilteringModels => "Filtering unsupported models…",
+        LoginStage::SavingCredentials => "Saving credentials and models…",
+    }
 }
 
 fn valid_url(url: &str) -> bool {

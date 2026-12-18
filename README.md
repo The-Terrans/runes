@@ -119,7 +119,10 @@ connection or this extension. Rename the API connection before enabling both.
    runes login openrouter
    ```
 
-4. Pick a name printed after login. If available, try OpenRouter's free router:
+4. Return to the terminal after approval. It shows progress as the extension validates the
+   callback, exchanges the code, fetches and filters models, and saves your login. Wait for
+   `Signed in to openrouter.` before choosing a model from the list. If available, try
+   OpenRouter's free router:
 
    ```sh
    runes -m openrouter/openrouter/free

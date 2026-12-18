@@ -3,9 +3,30 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ring::digest;
 
 /// The mock browser follows only the loopback callback; never contact the real login service.
-async fn browser_login(provider: &Provider, approve: bool) -> (Result<Value>, String) {
+async fn browser_login(
+    provider: &Provider,
+    approve: bool,
+    expected_stages: &[&str],
+) -> (Result<Value>, String) {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let login = provider.login(|url| tx.send(url).unwrap());
+    let mut url = Some(tx);
+    let mut stages = expected_stages.iter();
+    let login = provider.login(7, |line| {
+        let msg: Value = serde_json::from_str(&line).unwrap();
+        if let Some(tx) = url.take() {
+            assert_eq!(msg["method"], "provider/login_url");
+            assert_eq!(msg["params"]["id"], 7);
+            tx.send(msg["params"]["url"].as_str().unwrap().to_owned())
+                .unwrap();
+        } else {
+            let stage = stages.next().expect("unexpected login notification");
+            assert_eq!(
+                msg,
+                json!({"jsonrpc":"2.0", "method":"provider/login_progress",
+                       "params":{"id":7,"stage":stage}})
+            );
+        }
+    });
     let browser = async {
         let url = reqwest::Url::parse(&rx.await.unwrap()).unwrap();
         assert_eq!(url.origin().ascii_serialization(), "https://openrouter.ai");
@@ -30,11 +51,13 @@ async fn browser_login(provider: &Provider, approve: bool) -> (Result<Value>, St
         assert_eq!(response.status().is_success(), approve);
         query["code_challenge"].to_string()
     };
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(login, browser)
     })
     .await
-    .unwrap()
+    .unwrap();
+    assert_eq!(stages.next(), None, "missing login notification");
+    result
 }
 
 #[tokio::test]
@@ -48,7 +71,18 @@ async fn pkce_catalog_and_logout_do_not_expose_the_key() {
         ]}).to_string() },
     ]).await;
     let p = &fixture.0;
-    let (result, challenge) = browser_login(p, true).await;
+    let (result, challenge) = browser_login(
+        p,
+        true,
+        &[
+            "callback_validated",
+            "exchanging_code_for_key",
+            "fetching_models",
+            "filtering_models",
+            "saving_credentials",
+        ],
+    )
+    .await;
     assert_eq!(
         result.unwrap(),
         json!({"model_ids":["vendor/model:free","openrouter/free"]})
@@ -94,6 +128,26 @@ async fn pkce_catalog_and_logout_do_not_expose_the_key() {
 }
 
 #[tokio::test]
+async fn older_engines_receive_only_the_login_url_before_the_result() {
+    let (mut fixture, server) = mock(vec![
+        Step {
+            path: "/auth/keys",
+            status: 200,
+            response: json!({"key":"mock-user-key"}).to_string(),
+        },
+        Step {
+            path: "/models/user",
+            status: 200,
+            response: json!({"data":[{"id":"vendor/model"}]}).to_string(),
+        },
+    ])
+    .await;
+    fixture.0.login_progress = false;
+    assert!(browser_login(&fixture.0, true, &[]).await.0.is_ok());
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn denial_or_exchange_error_preserves_the_previous_key() {
     let (fixture, server) = mock(vec![Step {
         path: "/auth/keys",
@@ -103,8 +157,11 @@ async fn denial_or_exchange_error_preserves_the_previous_key() {
     .await;
     let p = &fixture.0;
     p.store.update(Some(record())).await.unwrap();
-    assert!(browser_login(p, false).await.0.is_err());
-    let error = browser_login(p, true).await.0.unwrap_err();
+    assert!(browser_login(p, false, &[]).await.0.is_err());
+    let error = browser_login(p, true, &["callback_validated", "exchanging_code_for_key"])
+        .await
+        .0
+        .unwrap_err();
     assert!(!error.contains("sensitive"));
     assert_eq!(
         p.store.read().unwrap().key.as_deref(),
