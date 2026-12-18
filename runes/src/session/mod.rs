@@ -165,6 +165,12 @@ impl Session {
         self.write(&json!({"type": "clear"})).await
     }
 
+    /// Record a mid-session model switch so `--resume` restores the latest model.
+    pub async fn append_model(&mut self, model: &str) -> Result<()> {
+        self.write(&json!({"type": "model", "model": model, "ts": now_ms()}))
+            .await
+    }
+
     /// Remove deleted sections, then replay the changed suffix in its new order.
     pub async fn append_sections(
         &mut self,

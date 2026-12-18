@@ -25,6 +25,10 @@ pub enum Event {
     },
     Notice(String),
     Error(String),
+    /// The active `provider/model` changed during the session. UI-only, not sent to extensions.
+    ModelChanged {
+        model: String,
+    },
     /// Sent exactly once per turn, after every other event for that turn.
     TurnEnd {
         elapsed: Duration,
@@ -113,6 +117,12 @@ pub enum Command {
     Answer { id: u64, reply: UiReply },
     /// Drop the conversation and start over. The session log is kept.
     Clear,
+    /// Switch the active model for subsequent turns without modifying conversation history.
+    SwitchModel {
+        cfg: crate::config::Config,
+        compaction: crate::compact::Settings,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    },
     /// Summarise the older conversation now (`/compact`). `reply` gets `Ok` with no text
     /// once done, or why not. Cancelling leaves the conversation as it was.
     Compact {

@@ -74,8 +74,28 @@ pub struct Pending {
     pub id: u64,
     pub from: String,
     pub request: Question,
-    /// Highlighted option of a `Select`.
+    /// Highlighted option of a `Select` (index into `filtered_options()`).
     pub selected: usize,
+    /// Case-insensitive substring filter for `Select`.
+    pub filter: String,
+}
+
+impl Pending {
+    /// Matching options for a `Select`, in their original order.
+    pub fn filtered_options(&self) -> Vec<&str> {
+        let Question::Select { options, .. } = &self.request else {
+            return Vec::new();
+        };
+        if self.filter.is_empty() {
+            return options.iter().map(String::as_str).collect();
+        }
+        let needle = self.filter.to_ascii_lowercase();
+        options
+            .iter()
+            .map(String::as_str)
+            .filter(|o| o.to_ascii_lowercase().contains(&needle))
+            .collect()
+    }
 }
 
 pub struct Scroll {
@@ -210,6 +230,11 @@ impl App {
             }
             Event::Notice { text } => self.entries.push(Entry::Notice(sanitize(&text))),
             Event::Error { text } => self.entries.push(Entry::Error(sanitize(&text))),
+            Event::ModelChanged { model } => {
+                if let Some(h) = self.hello.as_mut() {
+                    h.model = sanitize(&model);
+                }
+            }
             Event::TurnEnd {
                 outcome,
                 elapsed_ms,
@@ -254,6 +279,7 @@ impl App {
             from,
             request,
             selected: 0,
+            filter: String::new(),
         });
         self.scroll.follow = true;
     }
@@ -295,6 +321,7 @@ impl App {
 
     /// runes answered a `/command`. If a turn follows, its `turn_start` marks us busy again.
     pub fn command_done(&mut self, result: Result<Option<String>, String>) {
+        self.pending.retain(|q| q.from != "runes");
         self.flash = None;
         self.busy = None;
         match result {
@@ -365,6 +392,13 @@ impl App {
 
     pub fn paste(&mut self, text: &str) {
         self.flash = None;
+        if let Some(q) = self.pending.front_mut() {
+            if matches!(q.request, Question::Select { .. }) {
+                q.filter.extend(text.chars().filter(|c| !c.is_control()));
+                q.selected = 0;
+                return;
+            }
+        }
         self.editor.insert(text);
     }
 
@@ -417,26 +451,61 @@ impl App {
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => Answer::Confirm(false),
                 _ => return Some(Action::None),
             },
-            Question::Select { options, .. } => match key.code {
-                KeyCode::Up => {
-                    q.selected = q.selected.saturating_sub(1);
-                    return Some(Action::None);
-                }
-                KeyCode::Down => {
-                    q.selected = (q.selected + 1).min(options.len().saturating_sub(1));
-                    return Some(Action::None);
-                }
-                KeyCode::Enter => Answer::Select(options.get(q.selected).cloned()),
-                KeyCode::Char(c @ '1'..='9') => {
-                    let i = c as usize - '1' as usize;
-                    match options.get(i) {
-                        Some(o) => Answer::Select(Some(o.clone())),
-                        None => return Some(Action::None),
+            Question::Select { .. } => {
+                let total = match &q.request {
+                    Question::Select { options, .. } => options.len(),
+                    _ => 0,
+                };
+                match key.code {
+                    KeyCode::Up => {
+                        q.selected = q.selected.saturating_sub(1);
+                        return Some(Action::None);
                     }
+                    KeyCode::Down => {
+                        let count = q.filtered_options().len();
+                        q.selected = (q.selected + 1).min(count.saturating_sub(1));
+                        return Some(Action::None);
+                    }
+                    KeyCode::PageUp => {
+                        q.selected = q.selected.saturating_sub(8);
+                        return Some(Action::None);
+                    }
+                    KeyCode::PageDown => {
+                        let count = q.filtered_options().len();
+                        q.selected = (q.selected + 8).min(count.saturating_sub(1));
+                        return Some(Action::None);
+                    }
+                    KeyCode::Enter => {
+                        let picked = q
+                            .filtered_options()
+                            .get(q.selected)
+                            .map(|s| (*s).to_string());
+                        match picked {
+                            Some(choice) => Answer::Select(Some(choice)),
+                            None => return Some(Action::None),
+                        }
+                    }
+                    KeyCode::Char(c @ '1'..='9') if q.filter.is_empty() && total <= 9 => {
+                        let i = c as usize - '1' as usize;
+                        match q.filtered_options().get(i) {
+                            Some(o) => Answer::Select(Some((*o).to_string())),
+                            None => return Some(Action::None),
+                        }
+                    }
+                    KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                        q.filter.push(c);
+                        q.selected = 0;
+                        return Some(Action::None);
+                    }
+                    KeyCode::Backspace => {
+                        q.filter.pop();
+                        q.selected = 0;
+                        return Some(Action::None);
+                    }
+                    KeyCode::Esc => Answer::Select(None),
+                    _ => return Some(Action::None),
                 }
-                KeyCode::Esc => Answer::Select(None),
-                _ => return Some(Action::None),
-            },
+            }
         };
         let q = self.pending.pop_front()?;
         let said = match &reply {
@@ -521,11 +590,15 @@ fn question_text(from: &str, request: &Question) -> String {
     let text = match request {
         Question::Confirm { text } => format!("{from} asks: {text}"),
         Question::Select { title, options } => {
-            let mut s = format!("{from} asks: {title}");
-            for (i, o) in options.iter().enumerate() {
-                s.push_str(&format!("\n  {}. {o}", i + 1));
+            if options.len() > 9 {
+                format!("{from} asks: {title} ({} options)", options.len())
+            } else {
+                let mut s = format!("{from} asks: {title}");
+                for (i, o) in options.iter().enumerate() {
+                    s.push_str(&format!("\n  {}. {o}", i + 1));
+                }
+                s
             }
-            s
         }
     };
     sanitize(&text)
@@ -760,5 +833,86 @@ mod tests {
             Entry::Tool { label, state: ToolState::Failed(s), .. } if label == "read a.rs" && s == "Error: missing"
         ));
         assert!(matches!(&app.entries[2], Entry::Notice(_)));
+    }
+
+    #[test]
+    fn model_changed_updates_hello_model() {
+        let mut app = App::new();
+        app.apply(Event::Hello(Hello {
+            session_id: "s1".into(),
+            session_path: "/tmp/s1.jsonl".into(),
+            model: "openai/gpt-4o-mini".into(),
+            cwd: "/tmp".into(),
+            protocol: 1,
+            commands: vec![],
+            tools: vec![],
+        }));
+        app.apply(Event::ModelChanged {
+            model: "openrouter/openrouter/free".into(),
+        });
+        assert_eq!(
+            app.hello.as_ref().unwrap().model,
+            "openrouter/openrouter/free"
+        );
+    }
+
+    #[test]
+    fn large_select_filters_as_you_type_and_does_not_dump_all_options() {
+        let mut app = App::new();
+        let options: Vec<String> = (0..15)
+            .map(|i| format!("openrouter/vendor/model-{i}"))
+            .chain(std::iter::once("openrouter/openai/gpt-oss-120b".into()))
+            .collect();
+        app.question(
+            7,
+            "runes".into(),
+            Question::Select {
+                title: "Select model".into(),
+                options,
+            },
+        );
+        // Transcript only gets a compact summary line, not all 16 options.
+        assert!(matches!(
+            app.entries.last(),
+            Some(Entry::Question(t)) if t == "runes asks: Select model (16 options)"
+        ));
+        // Digits filter instead of picking index when > 9 options.
+        type_str(&mut app, "120b");
+        assert_eq!(
+            app.pending.front().unwrap().filtered_options(),
+            vec!["openrouter/openai/gpt-oss-120b"]
+        );
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Answer {
+                id: 7,
+                reply: Answer::Select(Some("openrouter/openai/gpt-oss-120b".into())),
+            }
+        );
+    }
+
+    #[test]
+    fn select_ignores_enter_when_filter_matches_nothing_and_backspace_recovers() {
+        let mut app = App::new();
+        app.question(
+            3,
+            "runes".into(),
+            Question::Select {
+                title: "Select model".into(),
+                options: vec!["openrouter/a".into(), "openrouter/b".into()],
+            },
+        );
+        type_str(&mut app, "zzz");
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        assert_eq!(
+            press(&mut app, KeyCode::Char('2')),
+            Action::Answer {
+                id: 3,
+                reply: Answer::Select(Some("openrouter/b".into())),
+            }
+        );
     }
 }

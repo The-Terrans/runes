@@ -63,6 +63,10 @@ pub enum Event {
     Error {
         text: String,
     },
+    /// The active `provider/model` changed during the session.
+    ModelChanged {
+        model: String,
+    },
     TurnEnd {
         outcome: Outcome,
         elapsed_ms: u64,
@@ -250,6 +254,17 @@ mod tests {
             }
         );
         assert_eq!(serde_json::to_value(&b).unwrap(), end);
+
+        let changed =
+            json!({"type": "model_changed", "ts": 2, "model": "openrouter/openrouter/free"});
+        let b: Broadcast = serde_json::from_value(changed.clone()).unwrap();
+        assert_eq!(
+            b.event,
+            Event::ModelChanged {
+                model: "openrouter/openrouter/free".into(),
+            }
+        );
+        assert_eq!(serde_json::to_value(&b).unwrap(), changed);
     }
 
     #[test]

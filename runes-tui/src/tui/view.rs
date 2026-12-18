@@ -6,8 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
-use super::app::Question;
-use super::app::{App, Entry, ToolState};
+use super::app::{App, Entry, Pending, Question, ToolState};
 use super::wrap::{clip, width, wrap, wrap_cursor};
 
 const MAX_INPUT_ROWS: usize = 8;
@@ -19,15 +18,26 @@ fn dim() -> Style {
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    let selecting = matches!(
+        app.pending.front().map(|q| &q.request),
+        Some(Question::Select { .. })
+    );
     let input_width = (area.width as usize).saturating_sub(width(PROMPT)).max(1);
     let (input_lines, (cur_row, cur_col)) =
         wrap_cursor(app.editor.text(), app.editor.cursor(), input_width);
-    let rows = input_lines.len().clamp(1, MAX_INPUT_ROWS);
+    let bottom_height = if selecting {
+        let q = app.pending.front().unwrap();
+        let max_rows = (area.height as usize).saturating_sub(5).clamp(1, 10);
+        let visible = q.filtered_options().len().clamp(1, max_rows);
+        (visible + 2) as u16
+    } else {
+        input_lines.len().clamp(1, MAX_INPUT_ROWS) as u16 + 1
+    };
 
-    let [header, body, input, footer] = Layout::vertical([
+    let [header, body, bottom, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(rows as u16 + 1),
+        Constraint::Length(bottom_height),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -35,31 +45,88 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_header(frame, header, app);
     draw_transcript(frame, body, app);
 
-    // Input box: a rule on top, then the text. Scroll it so the cursor stays visible.
-    let block = Block::new().borders(Borders::TOP).border_style(dim());
-    let inner = block.inner(input);
-    frame.render_widget(block, input);
-    let first = cur_row.saturating_sub(rows - 1);
-    let lines: Vec<Line> = input_lines
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(rows)
-        .map(|(i, l)| {
-            let lead = if i == 0 { PROMPT } else { "  " };
-            Line::from(vec![
-                Span::styled(lead, Style::new().fg(Color::Cyan)),
-                Span::raw(l.clone()),
-            ])
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
-    frame.set_cursor_position(Position::new(
-        inner.x + (width(PROMPT) + cur_col) as u16,
-        inner.y + (cur_row - first) as u16,
-    ));
+    if selecting {
+        draw_select(frame, bottom, app.pending.front().unwrap());
+    } else {
+        let rows = (bottom_height as usize).saturating_sub(1).max(1);
+        // Input box: a rule on top, then the text. Scroll it so the cursor stays visible.
+        let block = Block::new().borders(Borders::TOP).border_style(dim());
+        let inner = block.inner(bottom);
+        frame.render_widget(block, bottom);
+        let first = cur_row.saturating_sub(rows - 1);
+        let lines: Vec<Line> = input_lines
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(rows)
+            .map(|(i, l)| {
+                let lead = if i == 0 { PROMPT } else { "  " };
+                Line::from(vec![
+                    Span::styled(lead, Style::new().fg(Color::Cyan)),
+                    Span::raw(l.clone()),
+                ])
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), inner);
+        frame.set_cursor_position(Position::new(
+            inner.x + (width(PROMPT) + cur_col) as u16,
+            inner.y + (cur_row - first) as u16,
+        ));
+    }
 
     draw_footer(frame, footer, app);
+}
+
+fn draw_select(frame: &mut Frame, area: Rect, q: &Pending) {
+    let Question::Select { title, options } = &q.request else {
+        return;
+    };
+    let matches = q.filtered_options();
+    let block = Block::new()
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(Color::Yellow));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let cols = inner.width as usize;
+    let visible = (inner.height as usize).saturating_sub(1).max(1);
+    let header_prefix = format!("{title} ({}/{}) · filter: ", matches.len(), options.len());
+    let header = clip(&format!("{header_prefix}{}", q.filter), cols);
+    let mut lines = vec![Line::styled(
+        header.clone(),
+        Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+    )];
+
+    if matches.is_empty() {
+        lines.push(Line::styled(clip("  (no matching options)", cols), dim()));
+    } else {
+        let start = q
+            .selected
+            .saturating_sub(visible / 2)
+            .min(matches.len().saturating_sub(visible));
+        let numbered = options.len() <= 9 && q.filter.is_empty();
+        for (i, opt) in matches.iter().enumerate().skip(start).take(visible) {
+            let lead = if i == q.selected {
+                PROMPT.to_string()
+            } else if numbered {
+                format!("{}. ", i + 1)
+            } else {
+                "  ".to_string()
+            };
+            let text = clip(&format!("{lead}{opt}"), cols);
+            let style = if i == q.selected {
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::styled(text, style));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    let cur_x = width(&header).min(cols.saturating_sub(1)) as u16;
+    frame.set_cursor_position(Position::new(inner.x + cur_x, inner.y));
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
@@ -121,10 +188,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(q) = app.pending.front() {
         let hint = match &q.request {
             Question::Confirm { .. } => format!(" {} asks · y yes · n or Esc no", q.from),
-            Question::Select { options, .. } => format!(
-                " ↑↓ choose · Enter pick: {} · 1-9 pick · Esc none",
-                options.get(q.selected).map_or("", String::as_str)
-            ),
+            Question::Select { options, .. } => {
+                if options.len() <= 9 && q.filter.is_empty() {
+                    " ↑↓ choose · Enter pick · 1-9 pick · type to filter · Esc cancel".to_string()
+                } else {
+                    " ↑↓/PgUp/PgDn choose · type to filter · Backspace edit · Enter pick · Esc cancel"
+                        .to_string()
+                }
+            }
         };
         let text = clip(&hint, area.width as usize);
         let style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);

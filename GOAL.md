@@ -84,7 +84,7 @@ One rule decides where a feature goes:
 | Feature | Part |
 |---|---|
 | block `rm -rf`, a `jira_search` tool, `/deploy` | extension |
-| `/clear`, `/quit` | engine |
+| `/clear`, `/model`, `/quit` | engine |
 | ChatGPT or OpenRouter browser login and model requests | `runes-chatgpt` or `runes-openrouter` extension; the engine routes CLI login/logout and TUI `/login` |
 | `/tree`, `/help`, a turn timer, keyboard shortcuts | UI |
 | desktop notification when a turn ends | extension (a side effect, not drawing) |

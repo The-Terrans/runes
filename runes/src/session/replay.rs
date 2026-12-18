@@ -42,7 +42,11 @@ pub fn parse(raw: &str) -> History {
             continue;
         };
         match v["type"].as_str() {
-            Some("meta") => h.model = v["model"].as_str().map(String::from),
+            Some("meta" | "model") => {
+                if let Some(m) = v["model"].as_str().filter(|s| !s.is_empty()) {
+                    h.model = Some(m.to_string());
+                }
+            }
             Some("message") => message(&mut h, &v),
             Some("system_section") => {
                 if let (Some(name), Some(text)) = (v["from"].as_str(), v["text"].as_str()) {
@@ -241,5 +245,18 @@ mod tests {
         ]));
         assert_eq!(h.window("openai", "m"), Some(200));
         assert_eq!(h.window("openai", "nope"), None);
+    }
+
+    #[test]
+    fn model_events_update_the_resumed_model_and_survive_clear() {
+        let h = parse(&lines(&[
+            json!({"type": "meta", "model": "openai/gpt-4o-mini"}),
+            msg("user", "hi"),
+            json!({"type": "model", "model": "openrouter/openrouter/free"}),
+            json!({"type": "clear"}),
+            json!({"type": "model", "model": ""}),
+        ]));
+        assert_eq!(h.model.as_deref(), Some("openrouter/openrouter/free"));
+        assert!(h.msgs.is_empty());
     }
 }

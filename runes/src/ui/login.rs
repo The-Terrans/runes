@@ -4,26 +4,6 @@
 use super::*;
 use crate::ext::auth::{self, Update};
 
-pub(super) struct Login {
-    picker: Option<(u64, oneshot::Sender<Option<String>>)>,
-    pub task: tokio::task::JoinHandle<()>,
-}
-
-impl Login {
-    pub fn answer(&mut self, id: &Value, result: &Result<Value, String>) -> bool {
-        let Some((picker_id, _)) = &self.picker else {
-            return false;
-        };
-        if id.as_u64() != Some(*picker_id) {
-            return false;
-        }
-        let (_, tx) = self.picker.take().unwrap();
-        let choice = result.as_ref().ok().and_then(|v| v["choice"].as_str());
-        let _ = tx.send(choice.map(String::from));
-        true
-    }
-}
-
 impl Server {
     pub(super) fn start_login(
         &mut self,
@@ -41,28 +21,17 @@ impl Server {
             ));
         }
         let name = args.trim().to_string();
-        let (picker, choice) = if name.is_empty() {
-            let picker_id = self.next_id;
-            self.next_id += 1;
+        let choice = if name.is_empty() {
             let options = providers.iter().map(|p| p.name.clone()).collect();
-            self.outbox.line(rpc::request(
-                picker_id,
-                method::SELECT,
-                SelectParams {
-                    title: "Sign in to a provider".into(),
-                    options,
-                    from: "runes".into(),
-                },
-            ));
-            let (tx, rx) = oneshot::channel();
-            (Some((picker_id, tx)), Some(rx))
+            Some(self.ask_select("Sign in to a provider", options))
         } else {
-            (None, None)
+            None
         };
         let (cancel, mut stop) = watch::channel(false);
         let (reply, rx) = oneshot::channel();
         self.busy = Some(cancel);
         self.command = Some((id.clone(), rx));
+        let host = self.host.clone();
         let out = self.outbox.clone();
         let cwd = self.cwd.clone();
         let task = tokio::spawn(async move {
@@ -103,9 +72,11 @@ impl Server {
                     };
                     out.line(line);
                 };
-                let (message, _) = auth::execute(cfg, &cwd, "login", false, stop.changed(), report)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let (message, models) =
+                    auth::execute(cfg, &cwd, "login", false, stop.changed(), report)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                host.set_provider_models(&name, models);
                 Ok(RunReply {
                     text: Some(format!("{message} Current model unchanged.")),
                     turn: false,
@@ -114,7 +85,7 @@ impl Server {
             .await;
             let _ = reply.send(result);
         });
-        self.login = Some(Login { picker, task });
+        self.login = Some(task);
         Ok(())
     }
 }

@@ -2,6 +2,7 @@
 //! playing the UI over an in-memory pipe.
 
 mod login;
+mod model;
 
 use std::time::Instant;
 
@@ -200,6 +201,7 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
             {"name": "clear", "description": "Drop the conversation and start over; the session log keeps it", "from": "runes"},
             {"name": "compact", "description": "Summarise the older conversation now", "from": "runes", "args": "[focus]"},
             {"name": "login", "description": "Sign in through a provider extension", "from": "runes", "args": "[provider]"},
+            {"name": "model", "description": "Switch the active model", "from": "runes", "args": "[provider/model]"},
             {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
         ])
     );

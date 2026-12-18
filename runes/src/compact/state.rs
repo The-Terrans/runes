@@ -60,6 +60,14 @@ impl State {
         self.settings = settings;
     }
 
+    /// Rebind compaction limits to a newly selected model without losing message counts.
+    pub fn switch_model(&mut self, settings: Settings, cfg: &Config, history: &History) {
+        self.provider = cfg.provider.clone();
+        self.model = cfg.model.clone();
+        self.warned_no_usage = false;
+        self.start(settings, cfg, history);
+    }
+
     /// The model's window, once known. Waits for the lookup the first time, saves a
     /// newly reported window in the log, and reports via `notice` when it stays unknown.
     pub async fn window(
