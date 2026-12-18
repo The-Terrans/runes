@@ -34,13 +34,22 @@ add `runes-x86_64-unknown-linux-musl/runes-openrouter` or `runes-x86_64-unknown-
 to the `tar` file list for the corresponding browser login.
 `.github/workflows/release.yml` builds the archive when a version tag is pushed.
 
-runes needs to know its UI. Once, in `~/.runes/config.json`:
+On startup, runes creates `~/.runes/config.json` if it's missing or fills it in if it's blank
+(empty or whitespace only). It never overwrites a nonempty config. The default is:
 
 ```json
-{ "ui": ["runes-tui"] }
+{
+  "ui": [],
+  "model": "",
+  "extensions": [],
+  "providers": {},
+  "cache": null,
+  "compaction": {}
+}
 ```
 
-Or pass `runes --ui runes-tui` for one session. Without a UI, use `--rpc` for sessions.
+An empty `ui` leaves the UI unconfigured. Set `"ui": ["runes-tui"]` to launch the terminal UI
+with `runes`, pass `runes --ui runes-tui` for one session, or use `--rpc` without a UI.
 `runes login` and `runes logout` run without a UI.
 
 For API providers, pick a model as `provider/model`, with that provider's key in the environment or in
@@ -167,7 +176,7 @@ is in [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md); Rust types for it are in `
 ### Extensions
 
 An extension is any program that speaks newline-delimited JSON-RPC on stdin/stdout. List them in
-`~/.runes/config.json`; with no file, nothing starts and nothing changes.
+`~/.runes/config.json`. The generated config starts no extensions.
 
 ```json
 {

@@ -1,10 +1,13 @@
 //! `~/.runes/config.json`: which extensions to start, which UI, which model and providers,
 //! and compaction settings.
 //!
-//! Only `extensions`, `ui`, `model`, `providers`, and `compaction` are read. Other keys,
-//! such as `mcp_servers`, are ignored for now.
+//! Only `extensions`, `ui`, `model`, `providers`, `cache`, and `compaction` are read.
+//! Other keys, such as `mcp_servers`, are ignored for now.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -53,6 +56,51 @@ pub fn runes_dir() -> PathBuf {
     PathBuf::from(home).join(".runes")
 }
 
+/// Seed a missing or blank config without requiring write access to an existing setup.
+pub fn ensure_config(path: &Path) -> io::Result<()> {
+    const DEFAULT: &[u8] = br#"{
+  "ui": [],
+  "model": "",
+  "extensions": [],
+  "providers": {},
+  "cache": null,
+  "compaction": {}
+}
+"#;
+    match fs::read(path) {
+        Ok(bytes) if !bytes.trim_ascii().is_empty() => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)?;
+            }
+        }
+        Err(e) => return Err(e),
+    }
+
+    // Another runes process may have initialized the file since the first read.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(path)?;
+    file.lock()?;
+    let mut current = Vec::new();
+    file.read_to_end(&mut current)?;
+    if current.trim_ascii().is_empty() {
+        file.rewind()?;
+        file.write_all(DEFAULT)?;
+        file.set_len(DEFAULT.len() as u64)?;
+    }
+    Ok(())
+}
+
 /// The parsed file, or `None` if there is none.
 fn read(path: &Path) -> Result<Option<File>, String> {
     let raw = match std::fs::read(path) {
@@ -78,14 +126,12 @@ pub fn load(path: &Path) -> Result<(Vec<ExtConfig>, Vec<String>), String> {
     }
 }
 
-/// The `ui` command, `~` expanded. `None` if the file or the key is missing.
+/// The `ui` command, `~` expanded. A missing or empty list means no UI configured.
 pub fn load_ui(path: &Path) -> Result<Option<Vec<String>>, String> {
-    let ui = read(path)?.and_then(|f| f.ui);
-    match ui {
-        Some(cmd) if cmd.is_empty() => Err(format!("{}: `ui` is empty", path.display())),
-        Some(cmd) => Ok(Some(expand_all(&cmd))),
-        None => Ok(None),
-    }
+    Ok(read(path)?
+        .and_then(|f| f.ui)
+        .filter(|cmd| !cmd.is_empty())
+        .map(|cmd| expand_all(&cmd)))
 }
 
 /// The default `model` and the `providers` entries. Both empty if the file is missing.
@@ -263,8 +309,27 @@ mod tests {
         std::fs::write(&f, r#"{"extensions": []}"#).unwrap();
         assert_eq!(load_ui(&f).unwrap(), None);
         std::fs::write(&f, r#"{"ui": []}"#).unwrap();
+        assert_eq!(load_ui(&f).unwrap(), None);
+        std::fs::write(&f, r#"{"ui": "runes-tui"}"#).unwrap();
         assert!(load_ui(&f).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn generated_config_uses_the_same_settings_as_a_missing_file() {
+        let dir = std::env::temp_dir().join(format!("runes-empty-config-{}", std::process::id()));
+        let path = dir.join("config.json");
+        ensure_config(&path).unwrap();
+        assert_eq!(load_ui(&path).unwrap(), None);
+        assert_eq!(load_models(&path).unwrap(), (None, BTreeMap::new()));
+        let (extensions, warnings) = load(&path).unwrap();
+        assert!(extensions.is_empty() && warnings.is_empty());
+        assert!(!load_cache(&path, "openai").unwrap());
+        assert_eq!(
+            load_compaction(&path, "openai", "test").unwrap(),
+            compact::Settings::default()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
