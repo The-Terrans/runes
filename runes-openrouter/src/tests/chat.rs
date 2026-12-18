@@ -110,3 +110,65 @@ async fn errors_and_truncation_do_not_execute_partial_calls_or_leak_the_body() {
     assert!(result["cut_off"].is_string());
     server.await.unwrap();
 }
+
+#[test]
+fn trailing_usage_chunks_with_empty_delta_fields_are_accepted_but_late_content_is_rejected() {
+    let mut reply = wire::Reply::default();
+    let mut text = String::new();
+    let mut send = |u: wire::Update<'_>| {
+        if let wire::Update::Text(s) = u {
+            text.push_str(s);
+        }
+    };
+    reply
+        .apply(
+            json!({"choices":[{"delta":{"role":"assistant","content":"Hi"},"finish_reason":""}]}),
+            &mut send,
+        )
+        .unwrap();
+    reply
+        .apply(
+            json!({"choices":[{"delta":{"role":"assistant","content":"!"},"finish_reason":"stop"}]}),
+            &mut send,
+        )
+        .unwrap();
+    // OpenRouter often sends assistant role + empty content/null reasoning on the trailing usage chunk.
+    reply
+        .apply(
+            json!({"choices":[{"delta":{"role":"assistant","content":"","reasoning":null},"finish_reason":null}],
+                   "usage":{"prompt_tokens":15,"completion_tokens":4}}),
+            &mut send,
+        )
+        .unwrap();
+    // Usage-only tail with omitted choices and repeated finish_reason are also harmless.
+    reply
+        .apply(
+            json!({"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":"stop"}]}),
+            &mut send,
+        )
+        .unwrap();
+    reply
+        .apply(
+            json!({"usage":{"prompt_tokens":15,"completion_tokens":5}}),
+            &mut send,
+        )
+        .unwrap();
+
+    // Late content or conflicting finish_reason after finish must still fail.
+    assert!(reply
+        .apply(
+            json!({"choices":[{"delta":{"content":"late"},"finish_reason":null}]}),
+            &mut send,
+        )
+        .is_err());
+    assert!(reply
+        .apply(
+            json!({"choices":[{"delta":{},"finish_reason":"content_filter"}]}),
+            &mut send,
+        )
+        .is_err());
+
+    assert_eq!(text, "Hi!");
+    let done = reply.finish().unwrap();
+    assert_eq!(done.usage.unwrap().total(), 20);
+}
