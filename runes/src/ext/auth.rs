@@ -1,5 +1,6 @@
-//! CLI-only authentication. No UI, session, hooks, logging or unrelated processes.
+//! Isolated authentication for CLI and UI commands. No session hooks or auth process logs.
 
+use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
@@ -8,8 +9,28 @@ use runes_protocol::provider::LoginStage;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{handshake, Ext, Fail, PROTOCOL, SHUTDOWN_GRACE};
+use super::{handshake, Ext, Fail, Host, PROTOCOL, SHUTDOWN_GRACE};
+use crate::settings::ExtConfig;
 use crate::{config, settings};
+
+pub enum Update<'a> {
+    Url(&'a str),
+    Progress(&'static str),
+}
+
+impl Host {
+    /// Reuse the exact executable registered at startup, not a re-read of config.json.
+    pub fn login_providers(&self) -> Vec<ExtConfig> {
+        self.exts
+            .iter()
+            .zip(&self.configs)
+            .filter_map(|(ext, cfg)| {
+                ext.spec.get()?.provider.as_ref()?.auth.as_ref()?;
+                ext.running().then(|| cfg.clone())
+            })
+            .collect()
+    }
+}
 
 pub async fn run(dir: &Path, action: &str, name: &str, revoke: bool) -> Result<()> {
     let path = dir.join("config.json");
@@ -28,8 +49,35 @@ pub async fn run(dir: &Path, action: &str, name: &str, revoke: bool) -> Result<(
             }),
         "provider {name:?} conflicts with an API provider"
     );
-    let cwd = std::env::current_dir()?;
-    let (ext, pipes) = Ext::spawn(cfg, &cwd, None, Box::new(|_| {}));
+    let (message, models) = execute(
+        cfg,
+        &std::env::current_dir()?,
+        action,
+        revoke,
+        tokio::signal::ctrl_c(),
+        |update| match update {
+            Update::Url(url) => println!("Continue with {name}:\n{url}"),
+            Update::Progress(text) => println!("{text}"),
+        },
+    )
+    .await?;
+    println!("{message}");
+    for model in models {
+        println!("{name}/{model}");
+    }
+    Ok(())
+}
+
+pub async fn execute(
+    cfg: &ExtConfig,
+    cwd: &Path,
+    action: &str,
+    revoke: bool,
+    cancel: impl Future,
+    report: impl FnMut(Update) + Send,
+) -> Result<(String, Vec<String>)> {
+    let name = &cfg.name;
+    let (ext, pipes) = Ext::spawn(cfg, cwd, None, Box::new(|_| {}));
     let (stdin, stdout) = pipes.ok_or_else(|| anyhow!("could not start extension {name}"))?;
     ext.spawn_writer(stdin);
     ext.spawn_reader(stdout, |_, _, _| {});
@@ -39,14 +87,20 @@ pub async fn run(dir: &Path, action: &str, name: &str, revoke: bool) -> Result<(
         init["login_progress"] = json!(true);
     }
     let result = tokio::select! {
-        _ = tokio::signal::ctrl_c() => Err(anyhow!("{action} cancelled")),
-        r = authenticate(&ext, init, action, revoke) => r,
+        _ = cancel => Err(anyhow!("{action} cancelled")),
+        r = authenticate(&ext, init, action, revoke, report) => r,
     };
     ext.stop(SHUTDOWN_GRACE).await;
     result
 }
 
-async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Result<()> {
+async fn authenticate(
+    ext: &Ext,
+    init: Value,
+    action: &str,
+    revoke: bool,
+    mut report: impl FnMut(Update) + Send,
+) -> Result<(String, Vec<String>)> {
     handshake(ext, init).await;
     let name = &ext.name;
     let registration = ext
@@ -69,7 +123,7 @@ async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Res
             // Ignore unknown stages from newer providers. Never print raw auth payloads.
             if let Ok(stage) = LoginStage::deserialize(&params["stage"]) {
                 if Some(stage) > last_stage {
-                    println!("{}", login_message(stage));
+                    report(Update::Progress(login_message(stage)));
                     last_stage = Some(stage);
                 }
             }
@@ -80,7 +134,7 @@ async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Res
             return Err(Fail::Error("invalid login URL".into()));
         }
         shown = true;
-        println!("Continue with {name}:\n{url}");
+        report(Update::Url(url));
         Ok(())
     });
     // Never echo error bodies from the auth process. Updates cannot extend this deadline.
@@ -90,31 +144,32 @@ async fn authenticate(ext: &Ext, init: Value, action: &str, revoke: bool) -> Res
         _ => bail!("{name} {action} failed"),
     };
     if login {
-        println!("Signed in to {name}.");
-        // An account-specific catalog is only available after the browser flow.
-        if let Some(ids) = result["model_ids"].as_array() {
-            for id in ids
-                .iter()
+        let models = if let Some(ids) = result["model_ids"].as_array() {
+            ids.iter()
                 .filter_map(Value::as_str)
                 .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-            {
-                println!("{name}/{id}");
-            }
+                .map(String::from)
+                .collect()
         } else {
-            for model in registration.models.iter().flatten() {
-                println!("{name}/{}", model.id);
-            }
-        }
-    } else if revoke {
+            registration
+                .models
+                .iter()
+                .flatten()
+                .map(|m| m.id.clone())
+                .collect()
+        };
+        return Ok((format!("Signed in to {name}."), models));
+    }
+    let message = if revoke {
         match result["revoked"].as_bool() {
-            Some(true) => println!("Signed out of {name} and revoked the session."),
-            Some(false) if result["already_signed_out"] == true => println!("Already signed out of {name}. No local token to revoke."),
+            Some(true) => format!("Signed out of {name} and revoked the session."),
+            Some(false) if result["already_signed_out"] == true => format!("Already signed out of {name}. No local token to revoke."),
             _ => bail!("Signed out of {name} locally. Remote revocation was not confirmed; disconnect the app in account settings."),
         }
     } else {
-        println!("Signed out of {name} locally.");
-    }
-    Ok(())
+        format!("Signed out of {name} locally.")
+    };
+    Ok((message, Vec::new()))
 }
 
 fn login_message(stage: LoginStage) -> &'static str {

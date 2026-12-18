@@ -3,6 +3,7 @@
 //! See docs/0.3-UI_DESIGN.md.
 
 mod launch;
+mod login;
 mod mirror;
 mod outbox;
 #[cfg(test)]
@@ -59,6 +60,9 @@ where
 {
     let (outbox, writer) = Outbox::spawn(writer);
     let mut s = Server {
+        host: engine.host.clone(),
+        cwd: engine.cwd.clone(),
+        login: None,
         outbox: outbox.clone(),
         commands: engine.commands.clone(),
         mirror: Mirror::default(),
@@ -128,6 +132,9 @@ where
     if let Some(cancel) = s.busy.take() {
         let _ = cancel.send(true);
     }
+    if let Some(login) = s.login.take() {
+        let _ = login.task.await;
+    }
     outbox.close();
     let _ = tokio::time::timeout(FLUSH_GRACE, writer).await;
 }
@@ -139,6 +146,9 @@ enum Flow {
 }
 
 struct Server {
+    host: Arc<Host>,
+    cwd: PathBuf,
+    login: Option<login::Login>,
     outbox: Arc<Outbox>,
     commands: mpsc::Sender<Command>,
     mirror: Mirror,
@@ -243,6 +253,12 @@ impl Server {
             method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
                 (true, _) => Err(busy()),
                 (_, Err(e)) => Err(e),
+                (false, Ok(p)) if p.name == "login" => {
+                    match self.start_login(id.clone(), &p.args) {
+                        Ok(()) => return Flow::Go,
+                        Err(e) => Err(e),
+                    }
+                }
                 (false, Ok(p)) => {
                     let started = self
                         .start_command(id.clone(), |cancel, reply| Command::Run {
@@ -362,6 +378,7 @@ impl Server {
         let Some((id, _)) = self.command.take() else {
             return;
         };
+        self.login = None;
         let reply = reply.unwrap_or_else(|_| Err("the engine stopped".into()));
         // A turn that follows keeps us busy until its turn_end.
         if !matches!(reply, Ok(RunReply { turn: true, .. })) {
@@ -378,6 +395,9 @@ impl Server {
 
     /// The UI's answer to a `ui/confirm` or `ui/select` we sent.
     async fn on_answer(&mut self, id: Value, result: Result<Value, String>) {
+        if self.login.as_mut().is_some_and(|l| l.answer(&id, &result)) {
+            return;
+        }
         let Some((host_id, request)) = id.as_u64().and_then(|i| self.ui_requests.remove(&i)) else {
             self.log(&format!("reply with unknown id {id}, ignored"));
             return;

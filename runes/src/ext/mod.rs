@@ -44,6 +44,8 @@ pub struct Ctx {
 }
 pub struct Host {
     exts: Vec<Arc<Ext>>,
+    /// Same order as `exts`, for starting an isolated login process.
+    configs: Vec<crate::settings::ExtConfig>,
     ctx: Ctx,
     /// Cleared when the engine stops, so the UI sees its event channel close.
     events: Mutex<Option<mpsc::UnboundedSender<Event>>>,
@@ -63,13 +65,19 @@ pub fn now_ms() -> u64 {
 impl Host {
     /// A host with no extensions.
     pub fn empty(events: mpsc::UnboundedSender<Event>) -> Arc<Host> {
-        Arc::new(Self::new(Vec::new(), Ctx::default(), events))
+        Arc::new(Self::new(Vec::new(), Vec::new(), Ctx::default(), events))
     }
 
-    fn new(exts: Vec<Arc<Ext>>, ctx: Ctx, events: mpsc::UnboundedSender<Event>) -> Host {
+    fn new(
+        exts: Vec<Arc<Ext>>,
+        configs: Vec<crate::settings::ExtConfig>,
+        ctx: Ctx,
+        events: mpsc::UnboundedSender<Event>,
+    ) -> Host {
         let ready = watch::channel(exts.is_empty()).0;
         Host {
             exts,
+            configs,
             ctx,
             events: Mutex::new(Some(events)),
             registry: OnceLock::new(),
@@ -120,7 +128,7 @@ impl Host {
             pipes.push(io);
         }
 
-        let host = Arc::new(Self::new(exts, ctx, events));
+        let host = Arc::new(Self::new(exts, cfgs, ctx, events));
         for (i, io) in pipes.into_iter().enumerate() {
             let Some((stdin, stdout)) = io else { continue };
             let ext = &host.exts[i];

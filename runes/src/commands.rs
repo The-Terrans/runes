@@ -1,9 +1,9 @@
 //! Slash command names the engine reserves, and `runes --help`.
 
-/// Names extensions can't register: the engine's commands (`/clear`, `/compact`, `/quit`
+/// Names extensions can't register: the engine's commands (`/clear`, `/compact`, `/login`, `/quit`
 /// and its aliases) and the commands runes-tui handles itself.
 pub const BUILTIN: &[&str] = &[
-    "quit", "q", "exit", "help", "tools", "session", "clear", "compact",
+    "quit", "q", "exit", "help", "tools", "session", "clear", "compact", "login",
 ];
 
 /// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.
@@ -15,6 +15,11 @@ pub const ENGINE: &[(&str, &str, &str)] = &[
         "Drop the conversation and start over; the session log keeps it",
     ),
     ("compact", "[focus]", "Summarise the older conversation now"),
+    (
+        "login",
+        "[provider]",
+        "Sign in through a provider extension",
+    ),
     ("quit", "", "Stop the turn, write the log, and exit"),
 ];
 
