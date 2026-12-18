@@ -183,6 +183,14 @@ or UI commands. A provider failure ends the request; it never switches billing t
       reattach (needs a way to list running sessions and an idle shutdown)
 - [ ] **0.8** — multiple clients: several UIs on one session (first answer to a `ui/*` request
       wins; the engine stays up while any UI is connected)
+- [ ] **1.0** — consistent naming and stable contracts. Use the same name for the same concept
+      across `config.json`, CLI flags, Rust types, session logs and the UI, extension and provider
+      protocols.
+      - [ ] Review names for clarity. For example, distinguish prompt caching from the model
+            catalog cache, and a provider name from its API format.
+      - [ ] Document each setting's default and what an omitted, empty or `null` value means.
+      - [ ] Update examples and contract tests, and document how to migrate renamed settings
+            and protocol fields before declaring the 1.0 contracts stable.
 
 ## Drift signals
 
