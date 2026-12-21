@@ -29,7 +29,7 @@ async fn agent(
         .unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
     (
-        Agent::new(cfg, history, dir.clone(), session, Host::empty(tx)),
+        Agent::new(Some(cfg), history, dir.clone(), session, Host::empty(tx)),
         rx,
         dir,
     )

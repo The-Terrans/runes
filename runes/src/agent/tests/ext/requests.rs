@@ -203,7 +203,7 @@ async fn stub_agent(dir: &Path, host: Arc<Host>) -> Agent {
         .await
         .unwrap();
     let cfg = Config::openai("", "", "mock");
-    Agent::new(cfg, Vec::new(), dir.to_path_buf(), session, host)
+    Agent::new(Some(cfg), Vec::new(), dir.to_path_buf(), session, host)
 }
 
 fn run_cmd(

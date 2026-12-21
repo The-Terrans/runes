@@ -144,9 +144,93 @@ fn a_bad_model_fails_in_one_line_before_the_ui_starts() {
 }
 
 #[test]
+fn explicit_model_without_key_still_fails_before_the_ui_starts() {
+    let home = Home::new("missing-key");
+    home.config(json!({"providers": {}}));
+    let marker = home.0.join("ui-started");
+    let ui = format!("touch {}", marker.display());
+    let child = home
+        .runes(&["-m", "openai/gpt-4o", "--ui", &ui])
+        .spawn()
+        .unwrap();
+    let out = finish(child, Duration::from_secs(5));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        err.trim(),
+        r#"runes: no API key for "openai". Set OPENAI_API_KEY or add it to ~/.runes/auth.json"#
+    );
+    assert!(!marker.exists(), "the UI must not start");
+    assert_eq!(home.sessions(), 0);
+}
+
+#[test]
+fn broken_providers_still_fail_even_without_a_model() {
+    let home = Home::new("bad-providers-no-model");
+    home.config(json!({"providers": {"x": {"base_url": "http://x"}}}));
+    let out = finish(home.runes(&["--rpc"]).spawn().unwrap(), Duration::from_secs(5));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(r#"needs "kind": "openai""#), "{err}");
+    assert_eq!(home.sessions(), 0);
+}
+
+#[test]
+fn starting_without_a_model_opens_the_ui_and_notifies_there() {
+    let home = Home::new("no-model-ui");
+    // No OpenAI key, no local provider override, and no default model.
+    home.config(json!({"providers": {}}));
+    let mut child = home.runes(&["--rpc"]).spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = || {
+        let mut l = String::new();
+        stdout.read_line(&mut l).unwrap();
+        serde_json::from_str::<Value>(&l).unwrap_or_else(|e| panic!("not JSON: {l:?}: {e}"))
+    };
+    let hello = line();
+    assert_eq!(hello["params"]["type"], "hello");
+    assert_eq!(hello["params"]["model"], "");
+    assert_eq!(line()["params"]["type"], "snapshot");
+    let notice = line();
+    assert_eq!(notice["params"]["type"], "notice");
+    assert!(notice["params"]["text"].as_str().unwrap().contains("/model"));
+
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "prompt", "params": {"text": "hi"}})
+    )
+    .unwrap();
+    let mut saw_error = false;
+    loop {
+        let msg = line();
+        if msg["params"]["type"] == "error" {
+            assert!(msg["params"]["text"].as_str().unwrap().contains("/model"));
+            saw_error = true;
+        }
+        if msg["params"]["type"] == "turn_end" {
+            assert_eq!(msg["params"]["outcome"], "failed");
+            break;
+        }
+    }
+    assert!(saw_error);
+
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 2, "method": "quit"})
+    )
+    .unwrap();
+    assert_eq!(line(), json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
+    let out = finish(child, Duration::from_secs(5));
+    assert!(out.status.success());
+}
+
+#[test]
 fn rpc_mode_speaks_the_protocol_on_stdio() {
     let home = Home::new("rpc");
-    let mut child = home.runes(&["--rpc"]).spawn().unwrap();
+    let mut child = home.runes(&["--rpc", "-m", "openai/mock"]).spawn().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut line = || {
         let mut l = String::new();

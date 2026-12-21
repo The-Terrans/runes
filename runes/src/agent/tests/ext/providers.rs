@@ -6,8 +6,9 @@ use crate::models::{cache, Known};
 
 async fn setup(test: &str, body: &'static str) -> Rig {
     let mut r = rig("", test, vec![fake("mock", body)]).await;
-    r.agent.cfg.kind = Kind::Extension;
-    r.agent.cfg.provider = "mock".into();
+    let cfg = r.agent.cfg.as_mut().unwrap();
+    cfg.kind = Kind::Extension;
+    cfg.provider = "mock".into();
     r
 }
 

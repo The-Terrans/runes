@@ -10,9 +10,6 @@ use serde_json::Value;
 use super::{auth, Config, Kind};
 use crate::models::Known;
 
-/// Used when neither `-m`, `RUNES_MODEL`, the resumed session, nor config.json names one.
-pub const DEFAULT_MODEL: &str = "openai/gpt-4o-mini";
-
 /// OpenAI's own API, the `openai` provider's default.
 pub const OPENAI_URL: &str = "https://api.openai.com/v1";
 
@@ -119,6 +116,27 @@ struct Override {
     api_key_env: Option<String>,
 }
 
+fn check_env(env: &Env) -> Result<(), String> {
+    // Gone in 0.5. Ignoring it would quietly send requests meant for a local server to
+    // OpenAI instead.
+    if env.get("RUNES_BASE_URL").is_some() {
+        return Err(r#"RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: {"providers": {"openai": {"base_url": "..."}}}, then unset it"#.into());
+    }
+    Ok(())
+}
+
+/// Check environment and every entry under `providers` when starting without a model,
+/// so a broken config still fails at once.
+pub fn validate(
+    providers: &BTreeMap<String, Value>,
+    env: &Env,
+    extensions: &[crate::settings::ExtConfig],
+) -> Result<(), String> {
+    check_env(env)?;
+    entries(providers, extensions)?;
+    Ok(())
+}
+
 /// The `Config` for `spec` (`provider/model`, or a bare model name for `openai`).
 /// Errors are one line, saying what to do.
 pub fn resolve(
@@ -127,11 +145,7 @@ pub fn resolve(
     env: &Env,
     extensions: &[crate::settings::ExtConfig],
 ) -> Result<Config, String> {
-    // Gone in 0.5. Ignoring it would quietly send requests meant for a local server to
-    // OpenAI instead.
-    if env.get("RUNES_BASE_URL").is_some() {
-        return Err(r#"RUNES_BASE_URL is no longer read. Put it in ~/.runes/config.json instead: {"providers": {"openai": {"base_url": "..."}}}, then unset it"#.into());
-    }
+    check_env(env)?;
     let (customs, overrides) = entries(providers, extensions)?;
     let (name, model) = split(spec)?;
     let config = |kind, base_url: String, api_key: String| Config {

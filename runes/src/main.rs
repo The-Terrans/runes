@@ -131,23 +131,29 @@ async fn main() -> Result<()> {
         config_model,
     );
     let extensions = settings::load(&config_path).unwrap_or_else(|e| fail(&e));
-    let mut cfg = config::resolve(
-        &spec,
-        &providers,
-        &config::Env::process(&runes_dir),
-        &extensions.0,
-    )
-    .unwrap_or_else(|e| fail(&e));
+    let env = config::Env::process(&runes_dir);
     let cache_path = runes_dir.join("cache").join("models.json");
-    cfg.cache_long = settings::load_cache(&config_path, &cfg.provider).unwrap_or_else(|e| fail(&e));
-    // Look the model up now, in the background, so the first turn rarely waits on it.
-    if cfg.kind != config::Kind::Extension {
-        cfg.cache_models_in(cache_path.clone());
-        let models = cfg.models.clone();
-        tokio::spawn(async move { models.get().await });
-    }
-    let compaction = settings::load_compaction(&config_path, &cfg.provider, &cfg.model)
-        .unwrap_or_else(|e| fail(&e));
+    let (mut cfg, compaction) = match spec {
+        Some(spec) => {
+            let mut cfg = config::resolve(&spec, &providers, &env, &extensions.0)
+                .unwrap_or_else(|e| fail(&e));
+            cfg.cache_long = settings::load_cache(&config_path, &cfg.provider)
+                .unwrap_or_else(|e| fail(&e));
+            // Look the model up now, in the background, so the first turn rarely waits on it.
+            if cfg.kind != config::Kind::Extension {
+                cfg.cache_models_in(cache_path.clone());
+                let models = cfg.models.clone();
+                tokio::spawn(async move { models.get().await });
+            }
+            let compaction = settings::load_compaction(&config_path, &cfg.provider, &cfg.model)
+                .unwrap_or_else(|e| fail(&e));
+            (Some(cfg), compaction)
+        }
+        None => {
+            config::validate(&providers, &env, &extensions.0).unwrap_or_else(|e| fail(&e));
+            (None, compact::Settings::off())
+        }
+    };
 
     // Start the UI before anything else, so a UI that fails leaves nothing behind.
     let launched = match &mode {
@@ -161,16 +167,13 @@ async fn main() -> Result<()> {
         },
     };
 
+    let model = cfg.as_ref().map(config::Config::spec).unwrap_or_default();
     let (session, msgs) = match resumed {
         Some(r) => r,
-        None => (
-            session::Session::create(&cfg.spec(), &cwd).await?,
-            Vec::new(),
-        ),
+        None => (session::Session::create(&model, &cwd).await?, Vec::new()),
     };
     let session_id = session.id.clone();
     let session_path = session.path().to_path_buf();
-    let model = cfg.spec();
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let (command_tx, command_rx) = mpsc::channel(8);
@@ -181,14 +184,16 @@ async fn main() -> Result<()> {
         model: model.clone(),
     };
     let host = ext::Host::from_config(&runes_dir, ctx, event_tx, extensions);
-    if cfg.kind == config::Kind::Extension {
-        let slot = models::cache::Slot {
-            path: cache_path,
-            key: cfg.spec(),
-        };
-        cfg.models = models::Known::registered(host.clone(), slot);
-        let models = cfg.models.clone();
-        tokio::spawn(async move { models.get().await });
+    if let Some(cfg) = &mut cfg {
+        if cfg.kind == config::Kind::Extension {
+            let slot = models::cache::Slot {
+                path: cache_path,
+                key: cfg.spec(),
+            };
+            cfg.models = models::Known::registered(host.clone(), slot);
+            let models = cfg.models.clone();
+            tokio::spawn(async move { models.get().await });
+        }
     }
     let mut agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
     agent.enable_compaction(compaction);

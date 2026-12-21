@@ -135,7 +135,7 @@ fn open(url: &str, dir: PathBuf, session: Session, msgs: Vec<Msg>) -> Rig {
     };
     let (tx, rx) = mpsc::unbounded_channel();
     let host = Host::load(&dir.join(".runes"), ctx, tx);
-    let agent = Agent::new(cfg, msgs, dir.clone(), session, host.clone());
+    let agent = Agent::new(Some(cfg), msgs, dir.clone(), session, host.clone());
     Rig {
         agent,
         rx,

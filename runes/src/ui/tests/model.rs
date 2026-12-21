@@ -195,3 +195,125 @@ async fn model_without_registered_providers_explains_direct_usage() {
         .contains("/model <provider/model>"));
     ui.finish().await;
 }
+
+#[tokio::test]
+async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model() {
+    let dir = tmp("ui-no-model");
+    let runes = dir.join(".runes");
+    std::fs::create_dir_all(&runes).unwrap();
+    let script = dir.join("openrouter.py");
+    std::fs::write(&script, format!("{PRELUDE}\n{CATALOG_PROVIDER}")).unwrap();
+    std::fs::write(
+        runes.join("config.json"),
+        json!({
+            "extensions": [{
+                "name": "openrouter",
+                "command": ["python3", script],
+                "env": {"EXT_LOG": dir.join("openrouter.received.jsonl")}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let session = Session::create_in(&runes.join("sessions"), "", &dir)
+        .await
+        .unwrap();
+    let session_path = session.path().to_path_buf();
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let (command_tx, command_rx) = mpsc::channel(8);
+    let ctx = Ctx {
+        session_id: session.id.clone(),
+        session_path: session_path.clone(),
+        cwd: dir.clone(),
+        model: String::new(),
+    };
+    let engine_info = (session.id.clone(), session_path.clone());
+    let host = Host::load(&runes, ctx, event_tx);
+    let mut agent = Agent::new(None, vec![], dir.clone(), session, host.clone());
+    agent.enable_compaction(crate::compact::Settings::off());
+    let transcript = agent.transcript();
+    let engine_task = tokio::spawn(agent::run(agent, command_rx));
+
+    let engine = Engine {
+        host: host.clone(),
+        commands: command_tx,
+        events: event_rx,
+        transcript,
+        session_id: engine_info.0,
+        session_path: engine_info.1,
+        model: String::new(),
+        cwd: dir.clone(),
+        log: runes.join("logs/runes.log"),
+    };
+    let (ui_side, server_side) = tokio::io::duplex(65536);
+    let (sr, sw) = tokio::io::split(server_side);
+    let server = tokio::spawn(serve(engine, sr, sw, std::future::pending()));
+    let (ur, uw) = tokio::io::split(ui_side);
+    let mut ui = TestUi {
+        to: uw,
+        from: BufReader::new(ur).lines(),
+        server: Some(server),
+        engine: engine_task,
+        host,
+        dir,
+        next_id: 1,
+    };
+
+    let hello = ui.recv().await;
+    assert_eq!(kind(&hello), "hello");
+    assert_eq!(hello["params"]["model"], "");
+    assert_eq!(kind(&ui.recv().await), "snapshot");
+    let notice = ui.recv().await;
+    assert_eq!(kind(&notice), "notice");
+    assert_eq!(notice["params"]["text"], crate::config::NO_MODEL);
+
+    // Prompts fail cleanly without polluting the session transcript.
+    ui.ask("prompt", json!({"text": "hello"})).await;
+    let events = ui.until(is_turn_end).await;
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "error" && e["params"]["text"] == crate::config::NO_MODEL));
+    assert_eq!(events.last().unwrap()["params"]["outcome"], "failed");
+    let (_, msgs) = Session::resume(&session_path).await.unwrap();
+    assert!(msgs.is_empty());
+
+    // `/compact` also reports the missing model instead of panicking.
+    let (reply, _) = ui.ask("compact", json!({})).await;
+    assert!(reply["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains(crate::config::NO_MODEL));
+
+    // Selecting a model recovers the session and lets prompts run.
+    let (reply, events) = ui
+        .ask(
+            "command",
+            json!({"name": "model", "args": "openrouter/alpha/one"}),
+        )
+        .await;
+    assert_eq!(
+        reply["result"]["text"],
+        "Switched model to openrouter/alpha/one."
+    );
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "model_changed" && e["params"]["model"] == "openrouter/alpha/one"));
+
+    ui.ask("prompt", json!({"text": "now"})).await;
+    let events = ui.until(is_turn_end).await;
+    let streamed: String = events
+        .iter()
+        .filter(|e| kind(e) == "text")
+        .map(|e| e["params"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(streamed, "from:alpha/one");
+
+    let (resumed, msgs) = Session::resume(&session_path).await.unwrap();
+    assert_eq!(
+        resumed.history().model.as_deref(),
+        Some("openrouter/alpha/one")
+    );
+    assert_eq!(msgs.len(), 2);
+    ui.finish().await;
+}

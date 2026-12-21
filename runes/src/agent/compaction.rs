@@ -20,11 +20,14 @@ pub struct Compacted {
 
 impl Agent {
     /// Turn on automatic compaction with these settings. Without this call, only
-    /// counts are tracked.
+    /// counts are tracked. When no model is active yet, compaction starts once
+    /// `/model` selects one.
     pub fn enable_compaction(&mut self, settings: Settings) {
         self.compaction_enabled = true;
-        self.compaction
-            .start(settings, &self.cfg, self.session.history());
+        if let Some(cfg) = &self.cfg {
+            self.compaction
+                .start(settings, cfg, self.session.history());
+        }
     }
 
     /// Before a model call: compact if the provider's last count is over the limit.
@@ -108,6 +111,9 @@ impl Agent {
         focus: Option<&str>,
         cancel: &mut watch::Receiver<bool>,
     ) -> Result<Option<Compacted>, Stop> {
+        let Some(cfg) = &self.cfg else {
+            return Err(Stop::Failed(anyhow::anyhow!("{}", crate::config::NO_MODEL)));
+        };
         let Some(cut) = compact::split(
             &self.msgs,
             &self.compaction.usages,
@@ -121,7 +127,7 @@ impl Agent {
         let reply = tokio::select! {
             biased;
             _ = cancelled(cancel) => return Err(Stop::Cancelled),
-            r = provider::stream_chat(&self.host, &self.cfg, &request, &[], &mut quiet) => r,
+            r = provider::stream_chat(&self.host, cfg, &request, &[], &mut quiet) => r,
         };
         let summary = reply.map_err(Stop::Failed)?.text;
         if summary.trim().is_empty() {

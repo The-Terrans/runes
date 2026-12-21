@@ -62,7 +62,7 @@ async fn agent(
     let (tx, rx) = mpsc::unbounded_channel();
     let host = Host::empty(tx);
     (
-        Agent::new(cfg, history, dir.clone(), session, host),
+        Agent::new(Some(cfg), history, dir.clone(), session, host),
         rx,
         dir,
     )
@@ -231,7 +231,7 @@ async fn a_rejected_limit_clears_the_models_cache_entry() {
     };
     cache::put(&slot, &stale, u64::MAX / 2).unwrap();
     let base = url.trim_end_matches("/v1");
-    agent.cfg.models = Known::lookup(
+    agent.cfg.as_mut().unwrap().models = Known::lookup(
         Kind::Anthropic,
         base,
         "sk-ant",

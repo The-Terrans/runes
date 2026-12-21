@@ -8,7 +8,12 @@ use std::sync::atomic::AtomicBool;
 
 use crate::models::{cache::Slot, Known};
 
-pub use resolve::{built_in, resolve, Env, DEFAULT_MODEL, OPENAI_URL};
+pub use resolve::{built_in, resolve, validate, Env, OPENAI_URL};
+
+/// Shown in the UI when starting with no model configured, and when a prompt or
+/// compaction runs before one is chosen.
+pub const NO_MODEL: &str =
+    "No model selected. Run /model to pick one, /login to sign in, or set \"model\" in ~/.runes/config.json.";
 
 /// The API format a provider speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,18 +44,17 @@ pub struct Config {
 }
 
 /// Which model to use, first found wins: `-m`, the resumed session's own, `RUNES_MODEL`,
-/// `"model"` in config.json, then `DEFAULT_MODEL`. Empty values don't count.
+/// `"model"` in config.json. Empty values don't count; `None` starts without a model.
 pub fn pick(
     flag: Option<String>,
     resumed: Option<String>,
     env: Option<String>,
     config: Option<String>,
-) -> String {
+) -> Option<String> {
     [flag, resumed, env, config]
         .into_iter()
         .flatten()
         .find(|m| !m.is_empty())
-        .unwrap_or_else(|| DEFAULT_MODEL.into())
 }
 
 /// Never prints the key.
@@ -114,11 +118,12 @@ mod tests {
 
     #[test]
     fn the_flag_beats_the_resumed_model_which_beats_env_and_config() {
-        assert_eq!(pick(s("a/1"), s("b/2"), s("c/3"), s("d/4")), "a/1");
-        assert_eq!(pick(None, s("b/2"), s("c/3"), s("d/4")), "b/2");
-        assert_eq!(pick(None, None, s("c/3"), s("d/4")), "c/3");
-        assert_eq!(pick(None, None, s(""), s("d/4")), "d/4");
-        assert_eq!(pick(None, None, None, None), DEFAULT_MODEL);
+        assert_eq!(pick(s("a/1"), s("b/2"), s("c/3"), s("d/4")), s("a/1"));
+        assert_eq!(pick(None, s("b/2"), s("c/3"), s("d/4")), s("b/2"));
+        assert_eq!(pick(None, None, s("c/3"), s("d/4")), s("c/3"));
+        assert_eq!(pick(None, None, s(""), s("d/4")), s("d/4"));
+        assert_eq!(pick(None, None, None, None), None);
+        assert_eq!(pick(s(""), s(""), s(""), s("")), None);
     }
 
     #[test]

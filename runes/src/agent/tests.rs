@@ -177,7 +177,7 @@ async fn agent(url: &str, name: &str) -> (Agent, mpsc::UnboundedReceiver<Event>,
     let (tx, rx) = mpsc::unbounded_channel();
     let host = Host::empty(tx);
     (
-        Agent::new(cfg, Vec::new(), dir.clone(), session, host),
+        Agent::new(Some(cfg), Vec::new(), dir.clone(), session, host),
         rx,
         dir,
     )
@@ -447,7 +447,7 @@ async fn resumed_sessions_get_a_fresh_system_prompt_first() {
         Msg::text(Role::Assistant, "hello"),
     ];
     let (tx, _rx) = mpsc::unbounded_channel();
-    let mut agent = Agent::new(cfg, history, dir.clone(), session, Host::empty(tx));
+    let mut agent = Agent::new(Some(cfg), history, dir.clone(), session, Host::empty(tx));
 
     agent.prompt("again", never_cancel()).await;
     let body = &seen.lock().unwrap()[0];

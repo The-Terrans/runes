@@ -97,6 +97,11 @@ where
         messages,
         running: s.mirror.running(),
     }));
+    if engine.model.is_empty() {
+        s.send(wire::Event::Notice {
+            text: crate::config::NO_MODEL.into(),
+        });
+    }
 
     let mut lines = BufReader::new(reader).lines();
     loop {

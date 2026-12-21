@@ -32,7 +32,7 @@ const MAX_STEPS: usize = 40;
 const SUMMARY_CHARS: usize = 110;
 
 pub struct Agent {
-    cfg: Config,
+    cfg: Option<Config>,
     msgs: Vec<Msg>,
     sections: Vec<(String, String)>,
     fresh: Option<Fresh>,
@@ -112,7 +112,7 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
 
 impl Agent {
     pub fn new(
-        cfg: Config,
+        cfg: Option<Config>,
         mut msgs: Vec<Msg>,
         cwd: PathBuf,
         session: Session,
@@ -130,7 +130,11 @@ impl Agent {
             )));
         }
         let settled = Arc::new(Mutex::new(msgs[1..].to_vec()));
-        let compaction = compact::State::new(&cfg.provider, &cfg.model, session.history());
+        let (provider, model) = cfg
+            .as_ref()
+            .map(|c| (c.provider.as_str(), c.model.as_str()))
+            .unwrap_or(("", ""));
+        let compaction = compact::State::new(provider, model, session.history());
         Self {
             cfg,
             msgs,
@@ -162,7 +166,7 @@ impl Agent {
         };
         self.compaction
             .switch_model(settings, &cfg, self.session.history());
-        self.cfg = cfg;
+        self.cfg = Some(cfg);
         self.emit(Event::ModelChanged {
             model: spec.clone(),
         });
@@ -185,8 +189,8 @@ impl Agent {
     /// only ever goes back to them.
     fn reply(&self, text: String, calls: Vec<ToolCall>, extra: Option<Value>) -> Msg {
         Msg {
-            provider: Some(self.cfg.provider.clone()),
-            model: Some(self.cfg.model.clone()),
+            provider: self.cfg.as_ref().map(|c| c.provider.clone()),
+            model: self.cfg.as_ref().map(|c| c.model.clone()),
             extra,
             ..Msg::assistant(text, calls)
         }
@@ -245,6 +249,9 @@ impl Agent {
     }
 
     async fn turn(&mut self, input: &str, mut cancel: watch::Receiver<bool>) -> Result<Outcome> {
+        if self.cfg.is_none() {
+            anyhow::bail!("{}", crate::config::NO_MODEL);
+        }
         let mut specs = tools::specs();
         specs.extend(self.host.tool_specs());
         let mut compacted = false;
@@ -263,6 +270,9 @@ impl Agent {
                 }
             }
 
+            let Some(cfg) = self.cfg.as_ref() else {
+                anyhow::bail!("{}", crate::config::NO_MODEL);
+            };
             let mut partial = String::new();
             let streamed = {
                 let host = self.host.clone();
@@ -273,7 +283,7 @@ impl Agent {
                 tokio::select! {
                     biased;
                     _ = cancelled(&mut cancel) => None,
-                    r = provider::stream_chat(&self.host, &self.cfg, &self.msgs, &specs, &mut on_text) => Some(r),
+                    r = provider::stream_chat(&self.host, cfg, &self.msgs, &specs, &mut on_text) => Some(r),
                 }
             };
 
