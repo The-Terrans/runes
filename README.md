@@ -333,5 +333,6 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **0.7 — Background mode:** keep a session running and reattach a UI later.
-2. **0.8 — Multiple clients:** connect several UIs to one session.
+1. **0.7 — Session management:** list and browse session history, rename sessions, and delete sessions.
+2. **0.8 — Background mode:** keep a session running and reattach a UI later.
+3. **0.9 — Multiple clients:** connect several UIs to one session.

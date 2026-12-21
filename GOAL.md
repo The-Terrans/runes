@@ -151,7 +151,7 @@ or UI commands. A provider failure ends the request; it never switches billing t
 ### Gap between built and designed
 
 - `snapshot.running` is always `null` in 0.3: the one UI connects before any turn can start. The
-  tracking behind it is built and tested, ready for 0.7 and 0.8.
+  tracking behind it is built and tested, ready for 0.8 and 0.9.
 - The socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: the UI starts before the session
   exists, and the file is removed as soon as the UI connects.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
@@ -179,9 +179,11 @@ or UI commands. A provider failure ends the request; it never switches billing t
       streaming, CLI login/logout and TUI `/login` for ChatGPT and OpenRouter.
       - [x] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
             with live ChatGPT and OpenRouter accounts before release.
-- [ ] **0.7** — background mode: the engine keeps running after the last UI closes, and a UI can
+- [ ] **0.7** — session management: list and browse session history (CLI and in-UI picker),
+      rename sessions, and delete sessions
+- [ ] **0.8** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
-- [ ] **0.8** — multiple clients: several UIs on one session (first answer to a `ui/*` request
+- [ ] **0.9** — multiple clients: several UIs on one session (first answer to a `ui/*` request
       wins; the engine stays up while any UI is connected)
 - [ ] **1.0** — consistent naming and stable contracts. Use the same name for the same concept
       across `config.json`, CLI flags, Rust types, session logs and the UI, extension and provider
