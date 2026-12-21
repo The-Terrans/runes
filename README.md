@@ -21,19 +21,19 @@ cargo install --locked --path runes
 Install `runes-tui` (and optional provider extensions) from
 [The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions).
 
-Alternatively, download the [latest published release](https://github.com/The-Terrans/runes/releases/latest)
-(static Linux x86_64 binary) into `~/.local/bin`. Releases can lag behind `main`. The repo is
-private, so this uses the GitHub CLI (`gh auth login` once):
+Alternatively, download the [latest published release](https://github.com/The-Terrans/runes-releases/releases/latest)
+(static Linux x86_64 binary) into `~/.local/bin`. Releases can lag behind `main`:
 
 ```sh
 mkdir -p ~/.local/bin
-gh release download --repo The-Terrans/runes --pattern 'runes-x86_64-unknown-linux-musl.tar.gz' -O - \
+curl -fsSL https://github.com/The-Terrans/runes-releases/releases/latest/download/runes-x86_64-unknown-linux-musl.tar.gz \
   | tar -xz -C ~/.local/bin --strip-components=1 runes-x86_64-unknown-linux-musl/runes
 ```
 
-`.github/workflows/release.yml` builds the engine archive when a version tag is pushed.
-Prebuilt `runes-tui`, `runes-openrouter`, and `runes-chatgpt` binaries are published from
-[The-Terrans/runes-extensions](https://github.com/The-Terrans/runes-extensions/releases/latest).
+`.github/workflows/release.yml` publishes the engine archive to
+[The-Terrans/runes-releases](https://github.com/The-Terrans/runes-releases/releases/latest) when a
+version tag is pushed. Prebuilt `runes-tui`, `runes-openrouter`, and `runes-chatgpt` binaries are
+published to the same releases repo.
 
 On startup, runes creates `~/.runes/config.json` if it's missing or fills it in if it's blank
 (empty or whitespace only). It never overwrites a nonempty config. The default is:
