@@ -52,6 +52,7 @@ usage: runes [options]
 
 runes draws nothing. It starts the UI set in ~/.runes/config.json
 (e.g. { \"ui\": [\"runes-tui\"] }), or talks JSON-RPC on stdin/stdout with --rpc.
+A plain launch reconnects to the last detached session in this project, or starts a new one.
 
 options:
   -m, --model <name>    provider/model, e.g. anthropic/claude-sonnet-5-5; a bare

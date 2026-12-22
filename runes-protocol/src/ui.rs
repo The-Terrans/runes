@@ -265,6 +265,16 @@ pub struct CommandParams {
     pub name: String,
     #[serde(default)]
     pub args: String,
+    /// `new` and `resume`: this UI can switch to another live engine's socket.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
+}
+
+/// Connect and check the session ID in `hello` before leaving the current engine.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SessionHandoff {
+    pub socket: String,
+    pub session_id: String,
 }
 
 /// `compact`: summarise the older conversation now. `focus` is added to the summary
@@ -280,6 +290,8 @@ pub struct CompactParams {
 pub struct CommandResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<SessionHandoff>,
 }
 
 // ---------------------------------------------------- UI requests (runes → UI)
@@ -435,6 +447,16 @@ mod tests {
             serde_json::to_value(CommandResult::default()).unwrap(),
             json!({})
         );
+    }
+
+    #[test]
+    fn session_handoff_is_opt_in() {
+        let legacy = json!({"name":"new", "args":""});
+        let mut params: CommandParams = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!params.handoff);
+        assert_eq!(serde_json::to_value(&params).unwrap(), legacy);
+        params.handoff = true;
+        assert_eq!(serde_json::to_value(params).unwrap()["handoff"], true);
     }
 
     #[test]

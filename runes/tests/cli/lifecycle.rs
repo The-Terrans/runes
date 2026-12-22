@@ -13,6 +13,9 @@ use serde_json::json;
 
 use super::{finish, script, Home, FAKE_UI};
 
+#[path = "project.rs"]
+mod project;
+
 fn parse_detached_id(stdout: &str) -> String {
     let last = stdout
         .lines()
@@ -210,6 +213,19 @@ sys.exit(3)
         String::from_utf8_lossy(&stop_busy.stderr)
     );
 
+    // No --attach or --resume: even a busy session is eligible for project reuse.
+    let quick = script(&home, "quick.py", FAKE_UI);
+    let plain = finish(
+        home.runes(&["--ui", &format!("python3 {quick}")])
+            .spawn()
+            .unwrap(),
+        Duration::from_secs(5),
+    );
+    assert_eq!(
+        parse_detached_id(&String::from_utf8_lossy(&plain.stdout)),
+        id
+    );
+
     // Reattach while turn is still active: snapshot.running must contain prompt + partial text.
     let saw_snapshot = home.0.join("saw_snapshot");
     let ui2 = script(
@@ -329,6 +345,19 @@ for line in f:
     let mut parts = meta.lines();
     let socket_path = parts.next().unwrap().to_string();
     let session_id = parts.next().unwrap().to_string();
+
+    // A plain launch must not steal this terminal. With no detached session, start another.
+    let ui = script(&home, "second.py", FAKE_UI);
+    home.config(json!({"ui": ["python3", ui]}));
+    let other = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(8));
+    let other_id = parse_detached_id(&String::from_utf8_lossy(&other.stdout));
+    assert_ne!(other_id, session_id);
+    assert!(home
+        .runes(&["--stop", &other_id])
+        .output()
+        .unwrap()
+        .status
+        .success());
 
     // 1) `--attach` refuses while already attached.
     let dup_attach = finish(
@@ -555,7 +584,8 @@ fn session_switch_updates_running_and_refuses_resuming_another_running_session()
     assert!(out1.status.success());
     let session_a = parse_detached_id(&String::from_utf8_lossy(&out1.stdout));
 
-    // Engine 2 starts session B, tries `/resume A` (must fail), then runs `/new` -> session C.
+    // An explicit model starts engine 2 instead of auto-attaching to A. A legacy UI
+    // without handoff support still cannot resume A, but can run an idle `/new`.
     let switch_ui = script(
         &home,
         "switch_ui.py",
@@ -597,7 +627,7 @@ sys.exit(3)
         ),
     );
     let out2 = finish(
-        home.runes(&["--ui", &format!("python3 {switch_ui}")])
+        home.runes(&["-m", "openai/mock", "--ui", &format!("python3 {switch_ui}")])
             .spawn()
             .unwrap(),
         Duration::from_secs(10),

@@ -1,8 +1,11 @@
 //! The UI owns filtering and confirmation. The engine owns log access and session lifetime.
 
-use anyhow::{anyhow, bail, Context};
+use std::path::Path;
+
+use anyhow::{anyhow, bail};
 use tokio::task::spawn_blocking;
 
+use super::handoff;
 use super::*;
 use crate::{runtime, session};
 
@@ -75,12 +78,16 @@ impl Server {
         serde_json::to_value(rows).map_err(failed)
     }
 
-    pub(super) async fn edit_session(&self, p: CommandParams) -> Result<Value, (i64, String)> {
+    pub(super) async fn edit_session(
+        &self,
+        name: String,
+        args: String,
+    ) -> Result<Value, (i64, String)> {
         let dir = self.host.runes_dir().join("sessions");
         let current = self.session_id.clone();
         spawn_blocking(move || {
-            let arg = p.args.trim();
-            if p.name == "name" {
+            let arg = args.trim();
+            if name == "name" {
                 session::rename(&dir, &current, arg)?;
                 Ok(json!({"text": "Session named."}))
             } else {
@@ -97,34 +104,26 @@ impl Server {
     }
 
     /// Open and validate the destination before shutting down the current engine.
-    pub(super) async fn prepare_session(&self, p: CommandParams) -> anyhow::Result<runtime::Ready> {
+    pub(super) async fn prepare_session(
+        &self,
+        name: &str,
+        args: &str,
+    ) -> anyhow::Result<runtime::Ready> {
         let dir = self.host.runes_dir();
         let mut cwd = self.cwd.clone();
-        let resumed = if p.name == "resume" {
-            let id = p.args.trim().to_owned();
+        let resumed = if name == "resume" {
+            let id = args.trim().to_owned();
             if id == self.session_id {
                 bail!("This session is already active.");
             }
             if daemon::is_session_running(&dir.join("run"), &id).await {
                 bail!("Session {id} is already running in another engine.");
             }
-            let sessions = dir.join("sessions");
-            let path = spawn_blocking(move || session::exact(&sessions, &id)).await??;
-            // Old flat logs may not have recorded a working directory.
-            if let Some(saved) = session::session_cwd(&path).await.filter(|s| !s.is_empty()) {
-                cwd = PathBuf::from(saved);
-                if !cwd.is_absolute()
-                    || !tokio::fs::metadata(&cwd)
-                        .await
-                        .with_context(|| format!("opening project {}", cwd.display()))?
-                        .is_dir()
-                {
-                    bail!("Invalid project directory: {}", cwd.display());
-                }
-            }
+            let (path, target_cwd) = handoff::resolve_stopped_session(dir, &self.cwd, &id).await?;
+            cwd = target_cwd;
             Some(session::Session::resume(&path).await?)
         } else {
-            if !p.args.trim().is_empty() {
+            if !args.trim().is_empty() {
                 bail!("Usage: /new");
             }
             None
@@ -132,6 +131,26 @@ impl Server {
         let setup = runtime::Setup::load(dir, None, resumed.as_ref().map(|r| &r.0))
             .map_err(|e| anyhow!(e))?;
         setup.open(cwd, resumed).await
+    }
+
+    /// Open a stopped session log for an idle in-process switch after `daemon::others`
+    /// already confirmed no live daemon owns `id`.
+    pub(super) async fn prepare_stopped_resume(
+        &self,
+        run_dir: &Path,
+        id: &str,
+    ) -> anyhow::Result<runtime::Ready> {
+        if id == self.session_id {
+            bail!("This session is already active.");
+        }
+        if handoff::is_other_lock_held(run_dir, &self.session_id, id) {
+            bail!("Session {id} is already running in another engine.");
+        }
+        let dir = self.host.runes_dir();
+        let (path, cwd) = handoff::resolve_stopped_session(dir, &self.cwd, id).await?;
+        let resumed = session::Session::resume(&path).await?;
+        let setup = runtime::Setup::load(dir, None, Some(&resumed.0)).map_err(|e| anyhow!(e))?;
+        setup.open(cwd, Some(resumed)).await
     }
 }
 

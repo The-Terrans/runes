@@ -70,7 +70,7 @@ pub async fn serve_daemon(
             break 'sessions;
         }
 
-        let mut s = Server::new(&engine, Outbox::detached(), next_id);
+        let mut s = Server::new_daemon(&engine, Outbox::detached(), next_id, run_dir.clone());
         let switch_reply = switched.take();
         if let Some(c) = &client {
             s.reconnect(&engine, c.outbox.clone(), &mut pending_from);
@@ -100,6 +100,7 @@ pub async fn serve_daemon(
                             Flow::Go => {}
                             Flow::Quit => {
                                 detach_client(&mut client, &mut s, &engine, true).await;
+                                session_lock.mark_detached();
                             }
                             Flow::Switch(ready, id) => {
                                 match SessionLock::acquire(&run_dir, ready.session_id()) {
@@ -114,6 +115,7 @@ pub async fn serve_daemon(
                         },
                         _ => {
                             detach_client(&mut client, &mut s, &engine, false).await;
+                            session_lock.mark_detached();
                         }
                     }
                 }
@@ -133,9 +135,13 @@ pub async fn serve_daemon(
                         s.on_event(ev);
                     }
                 }
+                reply = async { (&mut s.handoff.as_mut().unwrap().1).await }, if s.handoff.is_some() => {
+                    s.on_handoff_reply(reply);
+                }
                 _ = async { client_outbox.as_ref().unwrap().dead().await }, if client_outbox.is_some() => {
                     s.log("UI stopped reading (more than 10 MB waiting) or its pipe broke; detaching");
                     detach_client(&mut client, &mut s, &engine, false).await;
+                    session_lock.mark_detached();
                 }
                 accepted = sockets.ui_listener.accept() => {
                     match accepted {
@@ -161,7 +167,7 @@ pub async fn serve_daemon(
                                 &engine,
                                 &sockets.sock_path,
                                 &sockets.ctl_path,
-                                is_daemon_busy(&s, &engine),
+                                is_daemon_busy(&s),
                                 client.is_some(),
                                 attach_seq,
                             ));
@@ -170,7 +176,7 @@ pub async fn serve_daemon(
                             spawn_wait_attach(&attach_tx, after, reply);
                         }
                         Some(CtlReq::Stop { reply, flushed }) => {
-                            if is_daemon_busy(&s, &engine) {
+                            if is_daemon_busy(&s) {
                                 let _ = reply.send(Err(format!(
                                     "session {} is busy; wait for it to become idle or attach and cancel",
                                     engine.session_id
@@ -230,12 +236,8 @@ pub async fn serve_daemon(
     drop(sockets);
 }
 
-fn is_daemon_busy(s: &Server, engine: &Engine) -> bool {
-    s.is_busy()
-        || !engine.pending.lock().unwrap().is_empty()
-        || s.ui_requests
-            .values()
-            .any(|(host_id, _)| engine.host.ui_pending(*host_id))
+fn is_daemon_busy(s: &Server) -> bool {
+    s.is_daemon_busy() || s.handoff.is_some()
 }
 
 fn attach_client(
@@ -404,9 +406,12 @@ impl Server {
                 let _ = task.await;
             }
         }
-        // An in-flight command from the old UI must not send its reply to a future UI.
+        // An in-flight command or handoff from the old UI must not send its reply to a future UI.
         if let Some((ref mut id, _)) = self.command {
             *id = Value::Null;
+        }
+        if let Some((ref mut id, _)) = self.handoff {
+            *id = None;
         }
     }
 

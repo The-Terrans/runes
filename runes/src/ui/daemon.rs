@@ -6,7 +6,7 @@ use std::fs::TryLockError;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -59,7 +59,7 @@ pub enum CtlReq {
 /// Exclusive lock on `run_dir/session-<id>.lock` preventing duplicate engines for one session.
 pub struct SessionLock {
     path: PathBuf,
-    _file: std::fs::File,
+    file: std::fs::File,
 }
 
 impl SessionLock {
@@ -75,12 +75,17 @@ impl SessionLock {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         match file.try_lock() {
-            Ok(()) => Ok(Self { path, _file: file }),
+            Ok(()) => Ok(Self { path, file }),
             Err(TryLockError::WouldBlock) => Err(format!(
                 "session {session_id} is already running (use `runes --attach {session_id}`)"
             )),
             Err(TryLockError::Error(e)) => Err(format!("locking {}: {e}", path.display())),
         }
+    }
+
+    /// Record UI activity, not log writes: a background turn can finish much later.
+    pub fn mark_detached(&self) {
+        let _ = self.file.set_modified(SystemTime::now());
     }
 }
 
@@ -305,8 +310,9 @@ pub async fn stop(ctl_path: &Path) -> Result<StopResult, String> {
     }
 }
 
-/// List all live running engines under `run_dir`, cleaning up stale sockets and locks.
-pub async fn list(run_dir: &Path) -> Vec<RunningInfo> {
+/// Skip this process: its control loop may itself be handling a session switch.
+/// From the launcher this lists every live engine.
+pub async fn others(run_dir: &Path) -> Vec<RunningInfo> {
     let Ok(entries) = std::fs::read_dir(run_dir) else {
         return Vec::new();
     };
@@ -330,6 +336,9 @@ pub async fn list(run_dir: &Path) -> Vec<RunningInfo> {
     let mut live = Vec::new();
     let mut live_stems = HashSet::new();
     for (stem, ctl_path) in ctls {
+        if stem.parse::<u32>() == Ok(std::process::id()) {
+            continue;
+        }
         match ctl_rpc(&ctl_path, json!({"op": "status"}), CTL_IO_TIMEOUT).await {
             Ok(v) if v["ok"].as_bool() == Some(true) => {
                 if let Ok(info) = serde_json::from_value::<RunningInfo>(v["info"].clone()) {
@@ -383,15 +392,35 @@ pub async fn list(run_dir: &Path) -> Vec<RunningInfo> {
     live
 }
 
+/// A plain interactive launch returns to the last UI left in this project. The lock
+/// belongs to the live engine, so saved sessions and other projects never compete.
+pub async fn most_recent_detached(run_dir: &Path, cwd: &Path) -> Option<RunningInfo> {
+    others(run_dir)
+        .await
+        .into_iter()
+        .filter(|info| !info.attached && info.cwd == cwd)
+        .max_by_key(|info| {
+            lock_path(run_dir, &info.session_id)
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+}
+
 /// True if `session_id` is currently owned by a running daemon.
 pub async fn is_session_running(run_dir: &Path, session_id: &str) -> bool {
-    if list(run_dir)
+    if others(run_dir)
         .await
         .iter()
         .any(|info| info.session_id == session_id)
     {
         return true;
     }
+    session_locked(run_dir, session_id)
+}
+
+/// Catch engines still starting or temporarily unable to answer status requests.
+pub(super) fn session_locked(run_dir: &Path, session_id: &str) -> bool {
     let lock = lock_path(run_dir, session_id);
     if let Ok(file) = std::fs::OpenOptions::new()
         .read(true)
@@ -408,7 +437,7 @@ pub async fn find_one(run_dir: &Path, part: &str) -> Result<RunningInfo, String>
     if part.is_empty() {
         return Err("needs a session id".into());
     }
-    let all = list(run_dir).await;
+    let all = others(run_dir).await;
     let exact: Vec<_> = all
         .iter()
         .filter(|i| i.session_id == part)
@@ -439,7 +468,7 @@ pub async fn find_one(run_dir: &Path, part: &str) -> Result<RunningInfo, String>
 
 /// Print the `--running` table to stdout.
 pub async fn print_running(run_dir: &Path) {
-    let rows = list(run_dir).await;
+    let rows = others(run_dir).await;
     if rows.is_empty() {
         println!("No running sessions.");
         return;

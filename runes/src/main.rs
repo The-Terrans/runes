@@ -157,16 +157,7 @@ async fn main() -> Result<()> {
                 info.session_id
             ));
         }
-        let mut child = ui::launch(
-            &cmd,
-            &info.socket,
-            ui::daemon::wait_attach(&info.ctl, info.attach_seq),
-        )
-        .await
-        .unwrap_or_else(|e| fail(&e));
-        let _ = child.wait().await;
-        report_detach(&info.ctl).await;
-        std::process::exit(0);
+        attach_and_run(&cmd, &run_dir, &info, false).await;
     }
 
     if daemon {
@@ -182,6 +173,11 @@ async fn main() -> Result<()> {
     };
 
     let cwd = std::fs::canonicalize(&cwd).with_context(|| format!("cwd {}", cwd.display()))?;
+    if !rpc && model_flag.is_none() && resume.is_none() && !cont {
+        if let Some(info) = ui::daemon::most_recent_detached(&run_dir, &cwd).await {
+            attach_and_run(ui_cmd.as_ref().unwrap(), &run_dir, &info, false).await;
+        }
+    }
     let resume_path = match (resume, cont) {
         (Some(part), _) => Some(session::Session::find(&part).await?),
         (None, true) => session::Session::latest(&cwd).await?,
@@ -227,18 +223,7 @@ async fn main() -> Result<()> {
         .await
         .unwrap_or_else(|e| fail(&e));
 
-    let mut child =
-        match ui::launch(&cmd, &info.socket, ui::daemon::wait_attach(&info.ctl, 0)).await {
-            Ok(c) => c,
-            Err(e) => {
-                // UI never connected: stop the freshly started engine so nothing is left behind.
-                let _ = ui::daemon::stop(&info.ctl).await;
-                fail(&e);
-            }
-        };
-    let _ = child.wait().await;
-    report_detach(&info.ctl).await;
-    std::process::exit(0)
+    attach_and_run(&cmd, &run_dir, &info, true).await;
 }
 
 async fn run_daemon(
@@ -312,6 +297,106 @@ fn resolve_ui_cmd(config_path: &Path, ui_flag: Option<String>) -> Result<Vec<Str
             std::process::exit(1);
         }
     }
+}
+
+struct LauncherNotify {
+    path: PathBuf,
+    socket: tokio::net::UnixDatagram,
+}
+
+impl LauncherNotify {
+    fn bind(run_dir: &Path) -> Result<Self, String> {
+        ui::daemon::ensure_run_dir(run_dir)?;
+        let path = run_dir.join(format!("{}.notify", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let socket = tokio::net::UnixDatagram::bind(&path)
+            .map_err(|e| format!("bind launcher notify {}: {e}", path.display()))?;
+        Ok(Self { path, socket })
+    }
+}
+
+impl Drop for LauncherNotify {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn parse_switched_ctl(run_dir: &Path, buf: &[u8]) -> Option<PathBuf> {
+    let text = std::str::from_utf8(buf).ok()?.trim();
+    let path = Path::new(text);
+    if path.parent() != Some(run_dir) {
+        return None;
+    }
+    if path.extension().and_then(|e| e.to_str()) != Some("sock") {
+        return None;
+    }
+    let stem = path.file_stem().and_then(|e| e.to_str())?;
+    if stem.is_empty() || !stem.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(path.with_extension("ctl"))
+}
+
+async fn wait_for_ui(
+    mut child: tokio::process::Child,
+    notify: &tokio::net::UnixDatagram,
+    run_dir: &Path,
+    initial_ctl: &Path,
+) -> PathBuf {
+    let mut last_ctl = initial_ctl.to_path_buf();
+    let mut buf = [0u8; 4096];
+    loop {
+        tokio::select! {
+            _ = child.wait() => break,
+            res = notify.recv(&mut buf) => match res {
+                Ok(n) => {
+                    if let Some(ctl) = parse_switched_ctl(run_dir, &buf[..n]) {
+                        last_ctl = ctl;
+                    }
+                }
+                Err(_) => {
+                    let _ = child.wait().await;
+                    break;
+                }
+            }
+        }
+    }
+    while let Ok(n) = notify.try_recv(&mut buf) {
+        if let Some(ctl) = parse_switched_ctl(run_dir, &buf[..n]) {
+            last_ctl = ctl;
+        }
+    }
+    last_ctl
+}
+
+async fn attach_and_run(
+    cmd: &[String],
+    run_dir: &Path,
+    info: &ui::daemon::RunningInfo,
+    stop_on_fail: bool,
+) -> ! {
+    let run = async {
+        let notify = LauncherNotify::bind(run_dir)?;
+        let child = ui::launch(
+            cmd,
+            &info.socket,
+            &notify.path,
+            ui::daemon::wait_attach(&info.ctl, info.attach_seq),
+        )
+        .await?;
+        Ok::<_, String>(wait_for_ui(child, &notify.socket, run_dir, &info.ctl).await)
+    };
+    match run.await {
+        Ok(ctl) => report_detach(&ctl).await,
+        Err(e) => {
+            if stop_on_fail {
+                // UI never connected: stop the freshly started engine so nothing is left behind.
+                let _ = ui::daemon::stop(&info.ctl).await;
+            }
+            fail(&e);
+        }
+    }
+    std::process::exit(0);
 }
 
 async fn report_detach(ctl: &Path) {

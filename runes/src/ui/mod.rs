@@ -3,6 +3,7 @@
 //! See docs/0.3-UI_DESIGN.md.
 
 pub mod daemon;
+mod handoff;
 mod launch;
 mod lifecycle;
 mod login;
@@ -26,7 +27,8 @@ use runes_protocol::rpc::{self, code, Message};
 use runes_protocol::ui::{
     self as wire, method, CommandParams, CommandResult, CompactParams, ConfirmParams, ConfirmReply,
     ContextInfo, Hello, NotifyParams, PromptParams, QueueAddParams, QueueChangedParams,
-    QueueEditParams, QueueRemoveParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
+    QueueEditParams, QueueRemoveParams, SelectParams, SelectReply, SessionHandoff, Snapshot,
+    PROTOCOL,
 };
 use runes_protocol::Msg;
 use serde_json::{json, Value};
@@ -199,6 +201,11 @@ enum Flow {
     Switch(Box<crate::runtime::Ready>, Option<Value>),
 }
 
+type PendingHandoff = (
+    Option<Value>,
+    oneshot::Receiver<Result<SessionHandoff, String>>,
+);
+
 struct Server {
     session_id: String,
     session_path: PathBuf,
@@ -220,6 +227,11 @@ struct Server {
     pending: Arc<Mutex<PendingQueue>>,
     /// The `command` request waiting for the engine: (request id, reply).
     command: Option<(Value, oneshot::Receiver<Result<RunReply, String>>)>,
+    /// Daemon `run` directory when serving a persistent daemon; `None` in `--rpc` mode.
+    daemon_run_dir: Option<PathBuf>,
+    /// In-flight cross-engine session handoff: `(request id, reply)`.
+    /// `id` is cleared if the requesting UI detaches before completion.
+    handoff: Option<PendingHandoff>,
     /// Our request id → (the host's id, what was asked).
     ui_requests: HashMap<u64, (u64, UiRequest)>,
     next_id: u64,
@@ -243,10 +255,18 @@ impl Server {
             turn_running: false,
             pending: engine.pending.clone(),
             command: None,
+            daemon_run_dir: None,
+            handoff: None,
             ui_requests: HashMap::new(),
             next_id,
             log: engine.log.clone(),
         }
+    }
+
+    fn new_daemon(engine: &Engine, outbox: Arc<Outbox>, next_id: u64, run_dir: PathBuf) -> Self {
+        let mut s = Self::new(engine, outbox, next_id);
+        s.daemon_run_dir = Some(run_dir);
+        s
     }
 
     /// Events from the handshake wait in the channel and follow the snapshot.
@@ -394,47 +414,32 @@ impl Server {
             method::QUEUE_EDIT => self.queue_edit(params),
             method::QUEUE_REMOVE => self.queue_remove(params),
             method::SESSIONS_LIST => self.session_list().await,
-            method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
-                (_, Ok(p)) if p.name == "info" => self.session_info().await,
-                (true, _) => Err(busy()),
-                (_, Err(e)) => Err(e),
-                (false, Ok(p)) if p.name == "sessions" => self.session_list().await,
-                (false, Ok(p)) if matches!(p.name.as_str(), "name" | "delete") => {
-                    self.edit_session(p).await
+            method::COMMAND => match parse::<CommandParams>(params) {
+                Err(e) => Err(e),
+                Ok(p) if p.name == "info" => self.session_info().await,
+                Ok(p) if matches!(p.name.as_str(), "new" | "resume") => {
+                    return self.session_switch(id, p).await;
                 }
-                (false, Ok(p)) if matches!(p.name.as_str(), "new" | "resume") => {
-                    if !self.pending.lock().unwrap().is_empty() {
-                        Err((
-                            code::FAILED,
-                            "cannot switch sessions while messages are queued; remove them first"
-                                .into(),
-                        ))
-                    } else {
-                        match self.prepare_session(p).await {
-                            Ok(ready) => return Flow::Switch(Box::new(ready), id),
-                            Err(e) => Err((code::FAILED, e.to_string())),
-                        }
-                    }
+                Ok(_) if self.is_busy() => Err(busy()),
+                Ok(p) if p.name == "sessions" => self.session_list().await,
+                Ok(p) if matches!(p.name.as_str(), "name" | "delete") => {
+                    self.edit_session(p.name, p.args).await
                 }
-                (false, Ok(p)) if p.name == "login" => {
-                    match self.start_login(id.clone(), &p.args) {
-                        Ok(()) => return Flow::Go,
-                        Err(e) => Err(e),
-                    }
-                }
-                (false, Ok(p)) if p.name == "model" => {
-                    match self.start_model(id.clone(), &p.args).await {
-                        Ok(()) => return Flow::Go,
-                        Err(e) => Err(e),
-                    }
-                }
-                (false, Ok(p)) if p.name == "thinking" => {
+                Ok(p) if p.name == "login" => match self.start_login(id.clone(), &p.args) {
+                    Ok(()) => return Flow::Go,
+                    Err(e) => Err(e),
+                },
+                Ok(p) if p.name == "model" => match self.start_model(id.clone(), &p.args).await {
+                    Ok(()) => return Flow::Go,
+                    Err(e) => Err(e),
+                },
+                Ok(p) if p.name == "thinking" => {
                     match self.start_thinking(id.clone(), &p.args).await {
                         Ok(()) => return Flow::Go,
                         Err(e) => Err(e),
                     }
                 }
-                (false, Ok(p)) => {
+                Ok(p) => {
                     let started = self
                         .start_command(id.clone(), |cancel, reply| Command::Run {
                             name: p.name,
@@ -588,6 +593,167 @@ impl Server {
             || self.active_cancel.lock().unwrap().is_some()
     }
 
+    pub(super) fn is_daemon_busy(&self) -> bool {
+        self.is_busy()
+            || !self.pending.lock().unwrap().is_empty()
+            || self
+                .ui_requests
+                .values()
+                .any(|(host_id, _)| self.host.ui_pending(*host_id))
+    }
+
+    fn reply_err(&self, id: Option<Value>, err_code: i64, msg: &str) {
+        match id {
+            Some(id) => self.outbox.line(rpc::error(id, err_code, msg)),
+            None => self.log(&format!("command failed: {msg}")),
+        }
+    }
+
+    async fn session_switch(&mut self, id: Option<Value>, p: CommandParams) -> Flow {
+        let allow_handoff = p.handoff && self.daemon_run_dir.is_some();
+
+        // Guard repeated/conflicting switches while a cross-engine handoff is in flight.
+        if self.handoff.is_some() {
+            self.reply_err(id, code::FAILED, "a session switch is already in progress");
+            return Flow::Go;
+        }
+
+        if !allow_handoff {
+            if self.is_busy() {
+                let (c, msg) = busy();
+                self.reply_err(id, c, &msg);
+                return Flow::Go;
+            }
+            if !self.pending.lock().unwrap().is_empty() {
+                self.reply_err(
+                    id,
+                    code::FAILED,
+                    "cannot switch sessions while messages are queued; remove them first",
+                );
+                return Flow::Go;
+            }
+            return match self.prepare_session(&p.name, &p.args).await {
+                Ok(ready) => Flow::Switch(Box::new(ready), id),
+                Err(e) => {
+                    self.reply_err(id, code::FAILED, &e.to_string());
+                    Flow::Go
+                }
+            };
+        }
+
+        let run_dir = self.daemon_run_dir.clone().unwrap();
+        if p.name == "new" {
+            if !p.args.trim().is_empty() {
+                self.reply_err(id, code::FAILED, "Usage: /new");
+                return Flow::Go;
+            }
+            if self.is_daemon_busy() {
+                let Some(id) = id else {
+                    self.reply_err(
+                        None,
+                        code::INVALID_PARAMS,
+                        "session handoff requires a request id",
+                    );
+                    return Flow::Go;
+                };
+                let cwd = self.cwd.clone();
+                self.start_handoff(id, async move { handoff::spawn_new(&cwd).await });
+                return Flow::Go;
+            }
+            return match self.prepare_session(&p.name, &p.args).await {
+                Ok(ready) => Flow::Switch(Box::new(ready), id),
+                Err(e) => {
+                    self.reply_err(id, code::FAILED, &e.to_string());
+                    Flow::Go
+                }
+            };
+        }
+
+        let target_id = p.args.trim().to_owned();
+        if target_id == self.session_id {
+            self.reply_err(id, code::FAILED, "This session is already active.");
+            return Flow::Go;
+        }
+        if self.is_daemon_busy() {
+            let Some(id) = id else {
+                self.reply_err(
+                    None,
+                    code::INVALID_PARAMS,
+                    "session handoff requires a request id",
+                );
+                return Flow::Go;
+            };
+            let runes_dir = self.host.runes_dir().to_path_buf();
+            let cwd = self.cwd.clone();
+            let current_id = self.session_id.clone();
+            self.start_handoff(id, async move {
+                handoff::resume_busy(&runes_dir, &run_dir, &cwd, &current_id, &target_id).await
+            });
+            return Flow::Go;
+        }
+
+        // Idle daemon + handoff-capable resume: hand off to an existing detached daemon
+        // if live, otherwise keep in-process Flow::Switch for stopped logs.
+        match handoff::find_live_target(&run_dir, &target_id).await {
+            Ok(Some(target)) => {
+                if let Some(id) = id {
+                    self.outbox.line(rpc::ok(
+                        id,
+                        CommandResult {
+                            handoff: Some(target),
+                            ..Default::default()
+                        },
+                    ));
+                }
+                Flow::Go
+            }
+            Err(err) => {
+                self.reply_err(id, code::FAILED, &err);
+                Flow::Go
+            }
+            Ok(None) => match self.prepare_stopped_resume(&run_dir, &target_id).await {
+                Ok(ready) => Flow::Switch(Box::new(ready), id),
+                Err(e) => {
+                    self.reply_err(id, code::FAILED, &e.to_string());
+                    Flow::Go
+                }
+            },
+        }
+    }
+
+    fn start_handoff<F>(&mut self, id: Value, task: F)
+    where
+        F: Future<Output = Result<SessionHandoff, String>> + Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        self.handoff = Some((Some(id), rx));
+    }
+
+    pub(super) fn on_handoff_reply(
+        &mut self,
+        reply: Result<Result<SessionHandoff, String>, oneshot::error::RecvError>,
+    ) {
+        let Some((id, _)) = self.handoff.take() else {
+            return;
+        };
+        let reply = reply.unwrap_or_else(|_| Err("session handoff cancelled".into()));
+        match (id, reply) {
+            (Some(id), Ok(target)) => self.outbox.line(rpc::ok(
+                id,
+                CommandResult {
+                    handoff: Some(target),
+                    ..Default::default()
+                },
+            )),
+            (Some(id), Err(err)) => self.outbox.line(rpc::error(id, code::FAILED, &err)),
+            (None, Err(err)) => self.log(&format!("handoff failed: {err}")),
+            (None, Ok(_)) => {}
+        }
+    }
+
     fn reply_if_ready(&mut self) {
         let ready = match self.command.as_mut() {
             Some((_, rx)) => rx.try_recv().ok(),
@@ -638,7 +804,13 @@ impl Server {
             return;
         }
         self.outbox.line(match reply {
-            Ok(r) => rpc::ok(id, CommandResult { text: r.text }),
+            Ok(r) => rpc::ok(
+                id,
+                CommandResult {
+                    text: r.text,
+                    ..Default::default()
+                },
+            ),
             Err(e) => rpc::error(id, code::FAILED, &e),
         });
     }

@@ -96,7 +96,10 @@ In runes-tui: `/help`, `/tools`, `/info`, `/clear`, `/compact [focus]`,
 ### Leave a session running
 
 Closing the terminal or using `/quit` detaches the UI. The engine keeps working and stays alive
-when idle. Run `runes --running` to find its ID, then `runes --attach <id>` to reconnect.
+when idle. Run `runes` again in the same directory to reconnect to the most recently detached
+session, even if it is still working. If none is available, or every engine there already has a UI,
+a new session starts. `-C` selects the project; an explicit `-m`, `--resume` or `--continue`
+bypasses automatic attachment. Use `runes --running` and `runes --attach <id>` to pick a specific engine.
 Only one UI can be attached at a time. When you're finished, detach and run `runes --stop <id>`.
 Use `--resume` for saved history after shutdown, not to reconnect to live work. `--rpc` stays
 in the foreground and stops on quit or EOF.
@@ -113,14 +116,16 @@ Use `/info` to see the current session's name, log path, ID, project, message an
 and reported token usage by model. Totals include earlier turns even after `/clear` or compaction.
 They count only usage recorded with assistant replies, not the current context size or a bill.
 
-Open `/sessions` while idle. Type to filter by title, ID, or directory, press **Tab** to switch
+Open `/sessions` even during a turn. Type to filter by title, ID, or directory, press **Tab** to switch
 between this project and all projects, then use **↑/↓** and **Enter** to resume. **Esc** closes
-without switching. The picker restores the saved project directory, model and conversation.
+without switching. Selecting a running session reconnects to its live turn and queue without
+restarting it. A session already attached to another terminal stays there.
 
 - `/name Fix parser tests` gives the current session a `[named]` title. Otherwise `/sessions`
   and `--list` show `[prompt]` with the first prompt, or `No prompt yet` if there isn't one.
 - `/new` starts a separate log in the current project using the configured model defaults.
-  Unlike `/clear`, it leaves the old conversation available to resume.
+  If the current session is busy, it keeps working in the background. Use `/sessions` to return
+  to it. When idle, `/new` reuses the current engine.
 - Stopping or switching removes the session you're leaving only if it is unnamed and has no
   messages. Selecting a model alone doesn't keep it. `/clear` never erases earlier history.
 - `/delete` opens a deletion picker. You can also press **Delete** in `/sessions`. Only **y**

@@ -12,7 +12,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Start `cmd` with this terminal pointed at `socket` and wait until `connected`
 /// resolves (meaning the engine accepted the UI's connection).
-pub async fn launch<F>(cmd: &[String], socket: &Path, connected: F) -> Result<Child, String>
+pub async fn launch<F>(
+    cmd: &[String],
+    socket: &Path,
+    launcher_notify: &Path,
+    connected: F,
+) -> Result<Child, String>
 where
     F: Future<Output = Result<(), String>>,
 {
@@ -20,6 +25,7 @@ where
     let mut child = Command::new(&cmd[0])
         .args(&cmd[1..])
         .env("RUNES_SOCKET", socket)
+        .env("RUNES_LAUNCHER", launcher_notify)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
