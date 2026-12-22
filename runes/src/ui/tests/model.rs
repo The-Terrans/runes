@@ -244,8 +244,10 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
     let transcript = agent.transcript();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));
 
+    let agent_handle = engine_task.abort_handle();
     let engine = Engine {
-        host: host.clone(),
+        task: engine_task,
+        host,
         commands: command_tx,
         events: event_rx,
         transcript,
@@ -266,8 +268,7 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
         to: uw,
         from: BufReader::new(ur).lines(),
         server: Some(server),
-        engine: engine_task,
-        host,
+        engine: agent_handle,
         dir,
         next_id: 1,
     };

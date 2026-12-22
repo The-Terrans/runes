@@ -7,6 +7,7 @@ mod login;
 mod mirror;
 mod model;
 mod outbox;
+mod sessions;
 #[cfg(test)]
 mod tests;
 mod thinking;
@@ -41,6 +42,7 @@ const FLUSH_GRACE: Duration = Duration::from_secs(1);
 
 /// The engine side of one UI connection.
 pub struct Engine {
+    pub task: tokio::task::JoinHandle<()>,
     pub host: Arc<Host>,
     pub commands: mpsc::Sender<Command>,
     pub events: mpsc::UnboundedReceiver<Event>,
@@ -57,123 +59,127 @@ pub struct Engine {
     pub log: PathBuf,
 }
 
-/// Serve one UI until it quits or disconnects, the engine stops, or `stop` resolves.
-/// Any running turn is cancelled on the way out.
-pub async fn serve<R, W>(engine: Engine, reader: R, writer: W, stop: impl Future<Output = ()>)
+/// The last log to report on exit, or `None` if it was empty and removed.
+pub type SavedSession = Option<(String, PathBuf)>;
+
+impl Engine {
+    async fn shutdown(self) -> SavedSession {
+        drop(self.commands);
+        // Allow the cancelled turn to finish writing its log, but don't wait on a stuck tool.
+        let stopped = tokio::time::timeout(Duration::from_secs(2), self.task).await;
+        self.host.shutdown().await;
+        if matches!(stopped, Ok(Ok(()))) {
+            let path = self.session_path.clone();
+            let cleanup =
+                tokio::task::spawn_blocking(move || crate::session::remove_if_empty(&path));
+            if matches!(cleanup.await, Ok(Ok(true))) {
+                return None;
+            }
+        }
+        Some((self.session_id, self.session_path))
+    }
+}
+
+/// A connection can span several sessions. Keep its reader (including buffered lines),
+/// writer, and request IDs alive across switches, but never reuse an old host or mirror.
+pub async fn serve<R, W>(
+    mut engine: Engine,
+    reader: R,
+    writer: W,
+    stop: impl Future<Output = ()>,
+) -> SavedSession
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (outbox, writer) = Outbox::spawn(writer);
-    let mut s = Server {
-        host: engine.host.clone(),
-        cwd: engine.cwd.clone(),
-        login: None,
-        picker: None,
-        outbox: outbox.clone(),
-        commands: engine.commands.clone(),
-        mirror: Mirror::default(),
-        busy: None,
-        command: None,
-        ui_requests: HashMap::new(),
-        next_id: 1,
-        log: engine.log.clone(),
-    };
-    let mut events = engine.events;
-    tokio::pin!(stop);
-
-    // `hello` lists the extensions' commands, so it waits for their handshakes.
-    // Events from meanwhile wait in the channel and follow the snapshot.
-    tokio::select! {
-        _ = engine.host.ready() => {}
-        _ = &mut stop => return,
-    }
-    s.send(wire::Event::Hello(Hello {
-        session_id: engine.session_id.clone(),
-        session_path: engine.session_path.to_string_lossy().into(),
-        model: engine.model.clone(),
-        thinking: engine.thinking,
-        thinking_levels: engine.thinking_levels.clone(),
-        context: engine.context,
-        cwd: engine.cwd.to_string_lossy().into(),
-        protocol: PROTOCOL,
-        commands: command_list(&engine.host),
-        tools: engine.host.tool_list(),
-    }));
-    let messages = engine.transcript.lock().unwrap().clone();
-    s.send(wire::Event::Snapshot(Snapshot {
-        messages,
-        running: s.mirror.running(),
-    }));
-    if engine.model.is_empty() {
-        s.send(wire::Event::Notice {
-            text: crate::config::NO_MODEL.into(),
-        });
-    }
-
     let mut lines = BufReader::new(reader).lines();
+    tokio::pin!(stop);
+    let mut next_id = 1;
+    let mut switched = None;
     loop {
+        // `hello` lists the extensions' commands, so it waits for their handshakes.
         tokio::select! {
-            ev = events.recv() => match ev {
-                Some(ev) => {
-                    // A command's turn starts only after the engine sent the command's
-                    // reply, so the reply is ready: answer first, as the protocol says.
-                    if matches!(ev, Event::TurnStart { .. }) {
-                        s.reply_if_ready();
-                    }
-                    s.on_event(ev);
-                }
-                None => break, // the engine stopped
-            },
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => {
-                    if s.on_line(&line).await == Flow::Quit {
-                        break;
-                    }
-                }
-                _ => break, // the UI disconnected
-            },
-            reply = async { (&mut s.command.as_mut().unwrap().1).await }, if s.command.is_some() => {
-                // Deliver events emitted before the command replied (e.g. `model_changed`),
-                // while keeping any subsequent `turn_start` after the reply as required.
-                let mut deferred = None;
-                while let Ok(ev) = events.try_recv() {
-                    if matches!(ev, Event::TurnStart { .. }) {
-                        deferred = Some(ev);
-                        break;
-                    }
-                    s.on_event(ev);
-                }
-                s.on_command_reply(reply);
-                if let Some(ev) = deferred {
-                    s.on_event(ev);
-                }
-            }
-            _ = outbox.dead() => {
-                s.log("UI stopped reading (more than 10 MB waiting) or its pipe broke; disconnecting");
-                break;
-            }
+            _ = engine.host.ready() => {}
             _ = &mut stop => break,
         }
-    }
+        let mut s = Server::attach(&engine, outbox.clone(), next_id);
 
-    if let Some(cancel) = s.busy.take() {
-        let _ = cancel.send(true);
-    }
-    if let Some(task) = s.login.take() {
-        let _ = task.await;
+        if let Some(id) = switched.take() {
+            outbox.line(rpc::ok(id, json!({})));
+        }
+        let events = &mut engine.events;
+        let switch = loop {
+            tokio::select! {
+                ev = events.recv() => match ev {
+                    Some(ev) => {
+                        // A command's turn starts only after the engine sent the command's
+                        // reply, so the reply is ready: answer first, as the protocol says.
+                        if matches!(ev, Event::TurnStart { .. }) {
+                            s.reply_if_ready();
+                        }
+                        s.on_event(ev);
+                    }
+                    None => break None, // the engine stopped
+                },
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => match s.on_line(&line).await {
+                        Flow::Go => {}
+                        Flow::Quit => break None,
+                        Flow::Switch(ready, id) => break Some((ready, id)),
+                    },
+                    _ => break None, // the UI disconnected
+                },
+                reply = async { (&mut s.command.as_mut().unwrap().1).await }, if s.command.is_some() => {
+                    // Deliver events emitted before the command replied (e.g. `model_changed`),
+                    // while keeping any subsequent `turn_start` after the reply as required.
+                    let mut deferred = None;
+                    while let Ok(ev) = events.try_recv() {
+                        if matches!(ev, Event::TurnStart { .. }) {
+                            deferred = Some(ev);
+                            break;
+                        }
+                        s.on_event(ev);
+                    }
+                    s.on_command_reply(reply);
+                    if let Some(ev) = deferred {
+                        s.on_event(ev);
+                    }
+                }
+                _ = outbox.dead() => {
+                    s.log("UI stopped reading (more than 10 MB waiting) or its pipe broke; disconnecting");
+                    break None;
+                }
+                _ = &mut stop => break None,
+            }
+        };
+
+        if let Some(cancel) = s.busy.take() {
+            let _ = cancel.send(true);
+        }
+        if let Some(task) = s.login.take() {
+            let _ = task.await;
+        }
+        let Some((ready, id)) = switch else { break };
+        switched = id;
+        next_id = s.next_id;
+        drop(s);
+        engine.shutdown().await;
+        engine = ready.start();
     }
     outbox.close();
     let _ = tokio::time::timeout(FLUSH_GRACE, writer).await;
+    engine.shutdown().await
 }
 
-#[derive(PartialEq)]
 enum Flow {
     Go,
     Quit,
+    Switch(Box<crate::runtime::Ready>, Option<Value>),
 }
 
 struct Server {
+    session_id: String,
     host: Arc<Host>,
     cwd: PathBuf,
     login: Option<tokio::task::JoinHandle<()>>,
@@ -193,6 +199,48 @@ struct Server {
 }
 
 impl Server {
+    /// Events from the handshake wait in the channel and follow the snapshot.
+    fn attach(engine: &Engine, outbox: Arc<Outbox>, next_id: u64) -> Self {
+        let mut s = Self {
+            session_id: engine.session_id.clone(),
+            host: engine.host.clone(),
+            cwd: engine.cwd.clone(),
+            login: None,
+            picker: None,
+            outbox,
+            commands: engine.commands.clone(),
+            mirror: Mirror::default(),
+            busy: None,
+            command: None,
+            ui_requests: HashMap::new(),
+            next_id,
+            log: engine.log.clone(),
+        };
+        s.send(wire::Event::Hello(Hello {
+            session_id: engine.session_id.clone(),
+            session_path: engine.session_path.to_string_lossy().into(),
+            model: engine.model.clone(),
+            thinking: engine.thinking,
+            thinking_levels: engine.thinking_levels.clone(),
+            context: engine.context,
+            cwd: engine.cwd.to_string_lossy().into(),
+            protocol: PROTOCOL,
+            commands: command_list(&engine.host),
+            tools: engine.host.tool_list(),
+        }));
+        let messages = engine.transcript.lock().unwrap().clone();
+        s.send(wire::Event::Snapshot(Snapshot {
+            messages,
+            running: s.mirror.running(),
+        }));
+        if engine.model.is_empty() {
+            s.send(wire::Event::Notice {
+                text: crate::config::NO_MODEL.into(),
+            });
+        }
+        s
+    }
+
     fn send(&mut self, ev: wire::Event) {
         let ts = now_ms();
         self.mirror.apply(ts, &ev);
@@ -285,9 +333,20 @@ impl Server {
         let (m, params) = engine_command(m, params);
         let result = match m {
             method::PROMPT => self.prompt(params).await,
+            method::SESSIONS_LIST => self.session_list().await,
             method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
                 (true, _) => Err(busy()),
                 (_, Err(e)) => Err(e),
+                (false, Ok(p)) if p.name == "sessions" => self.session_list().await,
+                (false, Ok(p)) if matches!(p.name.as_str(), "rename" | "delete") => {
+                    self.edit_session(p).await
+                }
+                (false, Ok(p)) if matches!(p.name.as_str(), "new" | "resume") => {
+                    match self.prepare_session(p).await {
+                        Ok(ready) => return Flow::Switch(Box::new(ready), id),
+                        Err(e) => Err((code::FAILED, e.to_string())),
+                    }
+                }
                 (false, Ok(p)) if p.name == "login" => {
                     match self.start_login(id.clone(), &p.args) {
                         Ok(()) => return Flow::Go,

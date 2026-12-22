@@ -15,6 +15,8 @@ pub mod method {
     pub const EVENT: &str = "event";
     pub const PROMPT: &str = "prompt";
     pub const COMMAND: &str = "command";
+    /// UI → runes, `{}` → `Vec<SessionSummary>`, most recently active first.
+    pub const SESSIONS_LIST: &str = "sessions/list";
     pub const CANCEL: &str = "cancel";
     pub const CLEAR: &str = "clear";
     pub const COMPACT: &str = "compact";
@@ -37,9 +39,9 @@ pub struct Broadcast {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    /// First message after connecting.
+    /// First message after connecting or switching sessions.
     Hello(Hello),
-    /// The conversation so far; sent once, right after `hello`.
+    /// The conversation so far; replaces the previous transcript after each `hello`.
     Snapshot(Snapshot),
     TurnStart {
         prompt: String,
@@ -118,6 +120,29 @@ pub struct Hello {
     pub commands: Vec<CommandInfo>,
     /// Every tool the model can call. `from` is "runes" for built-ins.
     pub tools: Vec<ToolInfo>,
+}
+
+/// How the displayed title was chosen. Older engines only sent the title text.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    Named,
+    Prompt,
+    Empty,
+    #[default]
+    Unknown,
+}
+
+/// One saved session, without the transcript. Use the full `id` to resume or delete.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub id: String,
+    pub cwd: String,
+    pub title: String,
+    #[serde(default)]
+    pub title_source: TitleSource,
+    /// Last modification in milliseconds since the Unix epoch.
+    pub updated: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

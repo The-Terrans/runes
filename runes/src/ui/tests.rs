@@ -3,6 +3,7 @@
 
 mod login;
 mod model;
+mod sessions;
 
 use std::time::Instant;
 
@@ -25,9 +26,8 @@ struct TestUi {
     to: WriteHalf<DuplexStream>,
     from: Lines<BufReader<ReadHalf<DuplexStream>>>,
     /// `None` once a test has waited for it.
-    server: Option<JoinHandle<()>>,
-    engine: JoinHandle<()>,
-    host: Arc<Host>,
+    server: Option<JoinHandle<SavedSession>>,
+    engine: tokio::task::AbortHandle,
     dir: PathBuf,
     next_id: u64,
 }
@@ -79,8 +79,10 @@ async fn connect(
     let transcript = agent.transcript();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));
 
+    let agent_handle = engine_task.abort_handle();
     let engine = Engine {
-        host: host.clone(),
+        task: engine_task,
+        host,
         commands: command_tx,
         events: event_rx,
         transcript,
@@ -101,8 +103,7 @@ async fn connect(
         to: uw,
         from: BufReader::new(ur).lines(),
         server: Some(server),
-        engine: engine_task,
-        host,
+        engine: agent_handle,
         dir,
         next_id: 1,
     }
@@ -172,8 +173,7 @@ impl TestUi {
         if let Some(server) = self.server {
             let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.engine).await;
-        self.host.shutdown().await;
+        assert!(self.engine.is_finished(), "agent did not stop");
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -208,6 +208,10 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
             {"name": "login", "description": "Sign in through a provider extension", "from": "runes", "args": "[provider]"},
             {"name": "model", "description": "Switch the active model", "from": "runes", "args": "[provider/model]"},
             {"name": "thinking", "description": "Set thinking level (default, off, low, medium, high)", "from": "runes", "args": "[level]"},
+            {"name": "sessions", "description": "Browse and resume saved sessions", "from": "runes"},
+            {"name": "new", "description": "Start a new session in this project", "from": "runes"},
+            {"name": "rename", "description": "Rename this session", "from": "runes", "args": "<name>"},
+            {"name": "delete", "description": "Choose a saved session to delete", "from": "runes"},
             {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
         ])
     );
@@ -321,7 +325,6 @@ async fn quit_replies_then_ends_and_disconnect_cancels_the_turn() {
         from,
         server,
         engine,
-        host,
         dir,
         ..
     } = ui;
@@ -331,13 +334,9 @@ async fn quit_replies_then_ends_and_disconnect_cancels_the_turn() {
         .expect("server ended")
         .unwrap();
     // The cancelled turn ends quickly, which lets the engine stop.
-    tokio::time::timeout(Duration::from_secs(2), engine)
-        .await
-        .expect("engine stopped")
-        .unwrap();
+    assert!(engine.is_finished());
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(seen.lock().unwrap().len(), 1);
-    host.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -351,26 +350,11 @@ async fn a_ui_that_stops_reading_is_cut_off_at_10_mb() {
     ui.call("prompt", json!({"text": "go"})).await;
 
     ui.server_ends(Duration::from_secs(5)).await;
-    // Cutting the UI off cancels the turn, so the engine stops soon after.
-    let started = Instant::now();
-    let TestUi {
-        to,
-        from,
-        engine,
-        host,
-        dir,
-        ..
-    } = ui;
-    drop((to, from));
-    tokio::time::timeout(Duration::from_secs(2), engine)
-        .await
-        .expect("engine stopped")
-        .unwrap();
-    assert!(started.elapsed() < Duration::from_millis(500));
-    let log = std::fs::read_to_string(dir.join(".runes/logs/runes.log")).unwrap();
+    // The server now waits for the cancelled agent before returning.
+    assert!(ui.engine.is_finished());
+    let log = std::fs::read_to_string(ui.dir.join(".runes/logs/runes.log")).unwrap();
     assert!(log.contains("more than 10 MB"), "{log}");
-    host.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
+    ui.finish().await;
 }
 
 const OPS: &str = r#"

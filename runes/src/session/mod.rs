@@ -3,6 +3,9 @@
 mod find;
 mod id;
 mod replay;
+mod store;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +19,9 @@ use tokio::io::AsyncWriteExt;
 use crate::ext::now_ms;
 use crate::provider::{Msg, Usage};
 
+pub use find::session_cwd;
 pub use replay::History;
+pub use store::{delete, exact, list, remove_if_empty, rename, Summary};
 
 /// A section's last line determines both its contents and its position.
 /// An empty line for that extension removes its section.
@@ -44,11 +49,7 @@ fn dir() -> PathBuf {
 }
 
 impl Session {
-    pub async fn create(model: &str, cwd: &Path) -> Result<Self> {
-        Self::create_in(&dir(), model, cwd).await
-    }
-
-    /// Like `create`, but in an explicit directory. Lets tests stay out of `~/.runes`.
+    /// Create a new session log under `d`.
     pub async fn create_in(d: &Path, model: &str, cwd: &Path) -> Result<Self> {
         Self::create_with(d, model, cwd, SystemTime::now(), &mut id::random_suffix).await
     }
@@ -61,7 +62,7 @@ impl Session {
         model: &str,
         cwd: &Path,
         now: SystemTime,
-        random: &mut dyn FnMut() -> std::io::Result<[u8; 3]>,
+        random: &mut (dyn FnMut() -> std::io::Result<[u8; 3]> + Send),
     ) -> Result<Self> {
         let project = d.join(id::slug(cwd));
         tokio::fs::create_dir_all(&project)
@@ -70,16 +71,18 @@ impl Session {
         for _ in 0..ATTEMPTS {
             let id = id::make(now, random().context("reading random bytes")?)?;
             let path = project.join(format!("{id}.jsonl"));
-            let opened = tokio::fs::OpenOptions::new()
+            let opened = std::fs::OpenOptions::new()
                 .append(true)
                 .create_new(true)
-                .open(&path)
-                .await;
-            let mut file = match opened {
+                .open(&path);
+            let file = match opened {
                 Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
             };
+            file.try_lock_shared()
+                .with_context(|| format!("locking session {}", path.display()))?;
+            let mut file = tokio::fs::File::from_std(file);
             let meta = json!({
                 "type": "meta",
                 "model": model,
@@ -114,15 +117,18 @@ impl Session {
     /// Open an existing log to append to, with the messages it holds, compactions
     /// applied. Counts and saved windows stay available through `history`.
     pub async fn resume(path: &Path) -> Result<(Self, Vec<Msg>)> {
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .with_context(|| format!("reading session {}", path.display()))?;
+        file.try_lock_shared()
+            .with_context(|| format!("locking session {}", path.display()))?;
         let raw = tokio::fs::read_to_string(path)
             .await
             .with_context(|| format!("reading session {}", path.display()))?;
         let mut history = replay::parse(&raw);
         let msgs = std::mem::take(&mut history.msgs);
-        let file = tokio::fs::OpenOptions::new()
-            .append(true)
-            .open(path)
-            .await?;
+        let file = tokio::fs::File::from_std(file);
         let id = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -172,7 +178,10 @@ impl Session {
     }
 
     /// Record a mid-session thinking level change so `--resume` restores it.
-    pub async fn append_thinking(&mut self, thinking: crate::provider::ThinkingLevel) -> Result<()> {
+    pub async fn append_thinking(
+        &mut self,
+        thinking: crate::provider::ThinkingLevel,
+    ) -> Result<()> {
         self.write(&json!({"type": "thinking", "thinking": thinking, "ts": now_ms()}))
             .await
     }

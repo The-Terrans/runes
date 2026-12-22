@@ -116,6 +116,34 @@ fn startup_preserves_nonempty_configs_even_when_invalid() {
 }
 
 #[test]
+fn list_reads_history_without_a_ui_or_valid_config_and_never_starts_a_session() {
+    let home = Home::new("list");
+    std::fs::write(home.0.join(".runes/config.json"), "{unfinished").unwrap();
+    let list = || {
+        let out = finish(
+            home.runes(&["--list"]).spawn().unwrap(),
+            Duration::from_secs(5),
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(list().contains("No saved sessions"));
+    assert_eq!(home.sessions(), 0);
+    let dir = home.0.join(".runes/sessions");
+    std::fs::create_dir(&dir).unwrap();
+    let meta = json!({"type":"meta", "cwd":"/other", "model":""});
+    let title = json!({"type":"title", "title":"Review changes"});
+    std::fs::write(dir.join("1234567890.jsonl"), format!("{meta}\n{title}\n")).unwrap();
+    let out = list();
+    assert!(out.contains("1234567890") && out.contains("Review changes") && out.contains("/other"));
+    assert_eq!(home.sessions(), 1);
+}
+
+#[test]
 fn without_a_ui_it_explains_and_starts_nothing() {
     let home = Home::new("no-ui");
     let out = finish(home.runes(&[]).spawn().unwrap(), Duration::from_secs(5));
@@ -255,7 +283,12 @@ fn rpc_mode_speaks_the_protocol_on_stdio() {
     let mut rest = String::new();
     std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
     assert_eq!(rest, "");
-    assert_eq!(home.sessions(), 1);
+    let list = home.runes(&["--list"]).output().unwrap();
+    assert!(list.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&list.stdout).trim(),
+        "No saved sessions."
+    );
 }
 
 /// A UI that connects to `RUNES_SOCKET`, checks hello, and quits.
@@ -297,11 +330,11 @@ fn it_starts_the_ui_and_ends_when_the_ui_quits() {
         "{stdout} {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // The UI had the terminal (here: our pipe), then runes printed the session.
+    // The UI had the terminal first. Don't advertise a log that no longer exists.
     assert!(stdout.contains("ui got quit reply"), "{stdout}");
-    assert!(
-        stdout.lines().last().unwrap().starts_with("session "),
-        "{stdout}"
+    assert_eq!(
+        stdout.lines().last(),
+        Some("session closed · empty log removed")
     );
     assert_eq!(
         std::fs::read_dir(home.0.join(".runes/run"))

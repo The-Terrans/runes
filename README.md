@@ -81,6 +81,7 @@ as `openai`'s `base_url` or as a provider of its own
 | `-m, --model <name>` | `provider/model`, e.g. `gemini/gemini-3-pro`; a bare name means `openai/<name>` |
 | `-r, --resume <id>` | resume a session by its id or any unique part of it (e.g. `a7f3c1`) |
 | `-c, --continue` | resume the newest session started in this directory |
+| `--list` | list sessions across projects by last activity, without starting a UI or model |
 | `-C, --cwd <path>` | working directory for tools |
 | `--ui <command>` | start this UI instead of the configured one |
 | `--rpc` | no UI: speak the UI protocol on stdin/stdout, for editors and scripts |
@@ -88,6 +89,21 @@ as `openai`'s `base_url` or as a provider of its own
 
 In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
 `/login [provider]`, `/model [provider/model]`, `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+
+### Manage sessions
+
+Open `/sessions` while idle. Type to filter by title, ID, or directory, press **Tab** to switch
+between this project and all projects, then use **↑/↓** and **Enter** to resume. **Esc** closes
+without switching. The picker restores the saved project directory, model and conversation.
+
+- `/rename Fix parser tests` gives the current session a `[named]` title. Otherwise `/sessions`
+  and `--list` show `[prompt]` with the first prompt, or `No prompt yet` if there isn't one.
+- `/new` starts a separate log in the current project using the configured model defaults.
+  Unlike `/clear`, it leaves the old conversation available to resume.
+- Quitting or switching removes the session you're leaving only if it is unnamed and has no
+  messages. Selecting a model alone doesn't keep it. `/clear` never erases earlier history.
+- `/delete` opens a deletion picker. You can also press **Delete** in `/sessions`. Only **y**
+  permanently removes the selected log; **n** or **Esc** cancels. Open sessions are protected.
 
 ### Sign in from runes-tui
 
@@ -309,7 +325,8 @@ A Cargo workspace with two crates:
 
 ```
 runes/                 the engine binary
-  src/main.rs          arg parsing; starts the UI, the session, the agent, the UI server
+  src/main.rs          arg parsing and UI launch
+  src/runtime.rs       session startup and switching: model, extensions and agent
   src/agent/           the turn loop: stream → run tools → repeat, with cancellation
   src/ext/             extension host: processes, hooks, tools and commands, requests
   src/ui/              UI protocol server: socket / --rpc, hello, snapshot, queue and writer
@@ -318,7 +335,7 @@ runes/                 the engine binary
   src/provider/        OpenAI-compatible, Anthropic and Gemini requests and streams
   src/compact/         token counts, summary requests and compaction settings
   src/tools.rs         read / write / edit / bash
-  src/session/         JSONL logs: ids, per-project folders, append, --continue / --resume
+  src/session/         JSONL logs: ids, replay, history listing, rename and deletion
   src/settings.rs      ~/.runes/config.json
   tests/cli.rs         the binary: finding the UI, --rpc, launching a UI
 runes-protocol/        shared messages and JSON-RPC framing (no I/O, no tokio)
@@ -333,6 +350,5 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **0.7 — Session management:** list and browse session history, rename sessions, and delete sessions.
-2. **0.8 — Background mode:** keep a session running and reattach a UI later.
-3. **0.9 — Multiple clients:** connect several UIs to one session.
+1. **0.8 — Background mode:** keep a session running and reattach a UI later.
+2. **0.9 — Multiple clients:** connect several UIs to one session.

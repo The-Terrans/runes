@@ -1,0 +1,78 @@
+//! The UI owns filtering and confirmation. The engine owns log access and session lifetime.
+
+use anyhow::{anyhow, bail, Context};
+use tokio::task::spawn_blocking;
+
+use super::*;
+use crate::{runtime, session};
+
+impl Server {
+    pub(super) async fn session_list(&self) -> Result<Value, (i64, String)> {
+        let dir = self.host.runes_dir().join("sessions");
+        let rows: Vec<session::Summary> = spawn_blocking(move || session::list(&dir))
+            .await
+            .map_err(failed)?
+            .map_err(failed)?;
+        serde_json::to_value(rows).map_err(failed)
+    }
+
+    pub(super) async fn edit_session(&self, p: CommandParams) -> Result<Value, (i64, String)> {
+        let dir = self.host.runes_dir().join("sessions");
+        let current = self.session_id.clone();
+        spawn_blocking(move || {
+            let arg = p.args.trim();
+            if p.name == "rename" {
+                session::rename(&dir, &current, arg)?;
+                Ok(json!({"text": "Session renamed."}))
+            } else {
+                if arg == current {
+                    bail!("Cannot delete the active session. Switch sessions first.");
+                }
+                session::delete(&dir, arg)?;
+                Ok(json!({"text": format!("Deleted session {arg}.")}))
+            }
+        })
+        .await
+        .map_err(failed)?
+        .map_err(failed)
+    }
+
+    /// Open and validate the destination before shutting down the current engine.
+    pub(super) async fn prepare_session(&self, p: CommandParams) -> anyhow::Result<runtime::Ready> {
+        let dir = self.host.runes_dir();
+        let mut cwd = self.cwd.clone();
+        let resumed = if p.name == "resume" {
+            let id = p.args.trim().to_owned();
+            if id == self.session_id {
+                bail!("This session is already active.");
+            }
+            let sessions = dir.join("sessions");
+            let path = spawn_blocking(move || session::exact(&sessions, &id)).await??;
+            // Old flat logs may not have recorded a working directory.
+            if let Some(saved) = session::session_cwd(&path).await.filter(|s| !s.is_empty()) {
+                cwd = PathBuf::from(saved);
+                if !cwd.is_absolute()
+                    || !tokio::fs::metadata(&cwd)
+                        .await
+                        .with_context(|| format!("opening project {}", cwd.display()))?
+                        .is_dir()
+                {
+                    bail!("Invalid project directory: {}", cwd.display());
+                }
+            }
+            Some(session::Session::resume(&path).await?)
+        } else {
+            if !p.args.trim().is_empty() {
+                bail!("Usage: /new");
+            }
+            None
+        };
+        let setup = runtime::Setup::load(dir, None, resumed.as_ref().map(|r| &r.0))
+            .map_err(|e| anyhow!(e))?;
+        setup.open(cwd, resumed).await
+    }
+}
+
+fn failed(e: impl std::fmt::Display) -> (i64, String) {
+    (code::FAILED, e.to_string())
+}
