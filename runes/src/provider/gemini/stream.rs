@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
-use crate::provider::{Function, Reply, ToolCall, Usage};
+use crate::provider::{Function, Reply, StreamDelta, ToolCall, Usage};
 
 /// Makes up ids for calls Gemini sends without one, unique within this run.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -23,7 +23,11 @@ pub struct Accum {
 
 impl Accum {
     /// Apply one chunk. Gemini ends the stream itself, so this never says "done".
-    pub fn apply(&mut self, data: &str, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<bool> {
+    pub fn apply(
+        &mut self,
+        data: &str,
+        on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
+    ) -> Result<bool> {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return Ok(false);
         };
@@ -42,7 +46,7 @@ impl Accum {
             .into_iter()
             .flatten()
         {
-            self.part(part, on_text);
+            self.part(part, on_delta);
         }
         if let Some(reason) = candidate["finishReason"].as_str() {
             self.finish = Some(reason.into());
@@ -59,7 +63,7 @@ impl Accum {
         Ok(false)
     }
 
-    fn part(&mut self, part: &Value, on_text: &mut (dyn FnMut(&str) + Send)) {
+    fn part(&mut self, part: &Value, on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send)) {
         let sig = part["thoughtSignature"].as_str().filter(|s| !s.is_empty());
         if let Some(call) = part.get("functionCall") {
             let name = call["name"].as_str().unwrap_or_default().to_string();
@@ -84,12 +88,14 @@ impl Accum {
         if let Some(s) = sig {
             self.text_signature = Some(s.into());
         }
-        // Thought summaries only come when asked for; runes doesn't ask.
         if part["thought"] == true {
+            if let Some(t) = part["text"].as_str().filter(|t| !t.is_empty()) {
+                on_delta(StreamDelta::Thinking(t));
+            }
             return;
         }
         if let Some(t) = part["text"].as_str().filter(|t| !t.is_empty()) {
-            on_text(t);
+            on_delta(StreamDelta::Text(t));
             self.text.push_str(t);
         }
     }
@@ -135,8 +141,12 @@ mod tests {
         let mut acc = Accum::default();
         let mut shown = String::new();
         for c in chunks {
-            acc.apply(&c.to_string(), &mut |t: &str| shown.push_str(t))
-                .unwrap();
+            acc.apply(&c.to_string(), &mut |d: StreamDelta<'_>| {
+                if let StreamDelta::Text(t) = d {
+                    shown.push_str(t);
+                }
+            })
+            .unwrap();
         }
         (acc.finish(), shown)
     }

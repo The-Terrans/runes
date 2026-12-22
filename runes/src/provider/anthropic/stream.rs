@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
-use crate::provider::{Function, Reply, ToolCall, Usage};
+use crate::provider::{Function, Reply, StreamDelta, ToolCall, Usage};
 
 enum Block {
     Text,
@@ -38,14 +38,18 @@ pub struct Accum {
 impl Accum {
     /// Apply one event's `data`. Returns true at `message_stop`. Event names aren't
     /// needed: every payload carries its `type`.
-    pub fn apply(&mut self, data: &str, on_text: &mut (dyn FnMut(&str) + Send)) -> Result<bool> {
+    pub fn apply(
+        &mut self,
+        data: &str,
+        on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
+    ) -> Result<bool> {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return Ok(false); // keepalives and the like
         };
         match v["type"].as_str().unwrap_or_default() {
             "message_start" => self.usage(&v["message"]["usage"]),
             "content_block_start" => self.start(&v),
-            "content_block_delta" => self.delta(&v, on_text),
+            "content_block_delta" => self.delta(&v, on_delta),
             "message_delta" => {
                 if let Some(stop) = v["delta"]["stop_reason"].as_str() {
                     self.stop = Some(stop.into());
@@ -98,7 +102,7 @@ impl Accum {
         self.blocks.insert(index, block);
     }
 
-    fn delta(&mut self, v: &Value, on_text: &mut (dyn FnMut(&str) + Send)) {
+    fn delta(&mut self, v: &Value, on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send)) {
         let d = &v["delta"];
         let s = |key: &str| d[key].as_str().unwrap_or_default();
         let block = v["index"].as_u64().and_then(|i| self.blocks.get_mut(&i));
@@ -106,12 +110,16 @@ impl Accum {
             ("text_delta", _) => {
                 let t = s("text");
                 if !t.is_empty() {
-                    on_text(t);
+                    on_delta(StreamDelta::Text(t));
                     self.text.push_str(t);
                 }
             }
             ("thinking_delta", Some(Block::Thinking { thinking, .. })) => {
-                thinking.push_str(s("thinking"))
+                let t = s("thinking");
+                if !t.is_empty() {
+                    on_delta(StreamDelta::Thinking(t));
+                    thinking.push_str(t);
+                }
             }
             ("signature_delta", Some(Block::Thinking { signature, .. })) => {
                 signature.push_str(s("signature"))
@@ -181,9 +189,13 @@ mod tests {
     fn run(events: &[Value]) -> (Result<Reply>, String) {
         let mut acc = Accum::default();
         let mut shown = String::new();
-        let mut on_text = |t: &str| shown.push_str(t);
+        let mut on_delta = |d: StreamDelta<'_>| {
+            if let StreamDelta::Text(t) = d {
+                shown.push_str(t);
+            }
+        };
         for e in events {
-            if acc.apply(&e.to_string(), &mut on_text).unwrap() {
+            if acc.apply(&e.to_string(), &mut on_delta).unwrap() {
                 break;
             }
         }

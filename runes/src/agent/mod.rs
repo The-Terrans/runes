@@ -392,14 +392,19 @@ impl Agent {
             let mut partial = String::new();
             let streamed = {
                 let host = self.host.clone();
-                let mut on_text = |t: &str| {
-                    partial.push_str(t);
-                    host.emit(Event::Text(t.to_string()));
+                let mut on_delta = |d: provider::StreamDelta<'_>| match d {
+                    provider::StreamDelta::Text(t) => {
+                        partial.push_str(t);
+                        host.emit(Event::Text(t.to_string()));
+                    }
+                    provider::StreamDelta::Thinking(t) => {
+                        host.emit(Event::Thinking(t.to_string()));
+                    }
                 };
                 tokio::select! {
                     biased;
                     _ = cancelled(&mut cancel) => None,
-                    r = provider::stream_chat(&self.host, cfg, &self.msgs, &specs, self.thinking, &mut on_text) => Some(r),
+                    r = provider::stream_chat(&self.host, cfg, &self.msgs, &specs, self.thinking, &mut on_delta) => Some(r),
                 }
             };
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use super::{clip, each_data, Msg, Reply, ThinkingLevel, ToolDef};
+use super::{clip, each_data, Msg, Reply, StreamDelta, ThinkingLevel, ToolDef};
 use crate::config::Config;
 use crate::models::Thinking;
 
@@ -35,7 +35,7 @@ pub async fn stream_chat(
     msgs: &[Msg],
     tools: &[ToolDef],
     level: ThinkingLevel,
-    on_text: &mut (dyn FnMut(&str) + Send),
+    on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
 ) -> Result<Reply> {
     let info = cfg.models.get().await;
     let mut notices = Vec::new();
@@ -74,7 +74,7 @@ pub async fn stream_chat(
     }
 
     let mut acc = stream::Accum::default();
-    each_data(resp, |data| acc.apply(data, on_text)).await?;
+    each_data(resp, |data| acc.apply(data, on_delta)).await?;
     let mut reply = acc.finish()?;
     reply.notices.splice(0..0, notices);
     if reply.cut_off.is_some() {

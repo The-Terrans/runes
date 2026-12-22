@@ -48,6 +48,10 @@ pub enum Event {
     Text {
         text: String,
     },
+    /// The next piece of the model's reasoning/thinking text.
+    Thinking {
+        text: String,
+    },
     ToolStart {
         id: String,
         name: String,
@@ -151,6 +155,9 @@ pub struct Running {
     pub started_ts: u64,
     /// Reply text so far.
     pub text: String,
+    /// Reasoning/thinking text so far.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
     pub tools: Vec<RunningTool>,
 }
 
@@ -338,6 +345,7 @@ mod tests {
                     prompt: "hi".into(),
                     started_ts: 4,
                     text: "Hel".into(),
+                    thinking: "hmm".into(),
                     tools: vec![RunningTool {
                         id: "c1".into(),
                         name: "read".into(),

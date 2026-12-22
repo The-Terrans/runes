@@ -124,7 +124,7 @@ impl Agent {
             return Ok(None);
         };
         let request = compact::summary_request(&self.msgs[1..cut], focus);
-        let mut quiet = |_: &str| {};
+        let mut quiet = |_: provider::StreamDelta<'_>| {};
         let reply = tokio::select! {
             biased;
             _ = cancelled(cancel) => return Err(Stop::Cancelled),

@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use super::{clip, each_data, Msg, Reply, ThinkingLevel, ToolDef};
+use super::{clip, each_data, Msg, Reply, StreamDelta, ThinkingLevel, ToolDef};
 use crate::config::Config;
 use crate::models::Thinking;
 
@@ -22,7 +22,7 @@ pub async fn stream_chat(
     msgs: &[Msg],
     tools: &[ToolDef],
     thinking: ThinkingLevel,
-    on_text: &mut (dyn FnMut(&str) + Send),
+    on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
 ) -> Result<Reply> {
     let level = if thinking == ThinkingLevel::Default
         || cfg.models.get().await.thinking == Some(Thinking::None)
@@ -52,7 +52,7 @@ pub async fn stream_chat(
     }
 
     let mut acc = stream::Accum::default();
-    each_data(resp, |data| acc.apply(data, on_text)).await?;
+    each_data(resp, |data| acc.apply(data, on_delta)).await?;
     let mut reply = acc.finish()?;
     if reply.cut_off.is_some() {
         reply.calls.clear(); // the last one may be incomplete
@@ -78,7 +78,11 @@ fn request(msgs: &[Msg], tools: &[ToolDef], thinking: ThinkingLevel) -> Value {
         ThinkingLevel::Xhigh | ThinkingLevel::Max => Some(32_768),
     };
     if let Some(budget) = budget {
-        body["generationConfig"] = json!({"thinkingConfig": {"thinkingBudget": budget}});
+        let mut tc = json!({"thinkingBudget": budget});
+        if budget > 0 {
+            tc["includeThoughts"] = json!(true);
+        }
+        body["generationConfig"] = json!({"thinkingConfig": tc});
     }
     body
 }

@@ -15,6 +15,7 @@ pub enum Event {
         prompt: String,
     },
     Text(String),
+    Thinking(String),
     ToolStart {
         id: String,
         name: String,

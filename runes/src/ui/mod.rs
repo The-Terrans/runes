@@ -203,6 +203,7 @@ impl Server {
         let wire = match ev {
             Event::TurnStart { prompt } => wire::Event::TurnStart { prompt },
             Event::Text(text) => wire::Event::Text { text },
+            Event::Thinking(text) => wire::Event::Thinking { text },
             Event::ToolStart { id, name, args } => wire::Event::ToolStart {
                 id,
                 name,

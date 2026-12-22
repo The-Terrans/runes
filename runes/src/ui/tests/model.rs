@@ -18,6 +18,7 @@ for m in messages():
         # Confirm no synthetic model-switch text ever entered the provider's messages.
         for msg in p['messages']:
             assert 'Switched model' not in (msg.get('content') or '')
+        send(dict(method='provider/thinking', params=dict(id=m['id'], text='plan...')))
         send(dict(method='provider/text', params=dict(id=m['id'], text=f'from:{model}:{thinking}')))
         reply(m, dict(calls=[], usage=dict(prompt_tokens=1000, completion_tokens=200)))
     elif method == 'shutdown':
@@ -425,6 +426,9 @@ async fn thinking_picker_validates_model_capabilities_persists_and_emits_context
         .map(|e| e["params"]["text"].as_str().unwrap())
         .collect();
     assert_eq!(streamed, "from:gamma/pro:high");
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "thinking" && e["params"]["text"] == "plan..."));
     assert!(events.iter().any(|e| {
         kind(e) == "context_updated"
             && e["params"]["used_tokens"] == 1_200

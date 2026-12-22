@@ -16,6 +16,7 @@ impl Mirror {
                     prompt: prompt.clone(),
                     started_ts: ts,
                     text: String::new(),
+                    thinking: String::new(),
                     tools: Vec::new(),
                 })
             }
@@ -26,6 +27,7 @@ impl Mirror {
                 };
                 match ev {
                     Event::Text { text } => r.text.push_str(text),
+                    Event::Thinking { text } => r.thinking.push_str(text),
                     Event::ToolStart { id, name, args } => r.tools.push(RunningTool {
                         id: id.clone(),
                         name: name.clone(),

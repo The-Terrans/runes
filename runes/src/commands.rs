@@ -3,8 +3,8 @@
 /// Names extensions can't register: the engine's commands (`/clear`, `/compact`, `/login`,
 /// `/model`, `/quit` and its aliases) and the commands runes-tui handles itself.
 pub const BUILTIN: &[&str] = &[
-    "quit", "q", "exit", "help", "tools", "session", "clear", "compact", "login", "model",
-    "thinking",
+    "quit", "q", "exit", "help", "tools", "session", "config", "clear", "compact", "login",
+    "model", "thinking",
 ];
 
 /// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.

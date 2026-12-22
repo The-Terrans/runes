@@ -9,7 +9,10 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{clip, each_data, Function, Msg, Reply, Role, ThinkingLevel, ToolCall, ToolDef, Usage};
+use super::{
+    clip, each_data, Function, Msg, Reply, Role, StreamDelta, ThinkingLevel, ToolCall, ToolDef,
+    Usage,
+};
 use crate::config::{Config, OPENAI_URL};
 use crate::models::Thinking;
 
@@ -60,7 +63,7 @@ pub async fn stream_chat(
     msgs: &[Msg],
     tools: &[ToolDef],
     thinking: ThinkingLevel,
-    on_text: &mut (dyn FnMut(&str) + Send),
+    on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
 ) -> Result<Reply> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
@@ -123,7 +126,7 @@ pub async fn stream_chat(
 
     let mut acc = Accum::default();
     each_data(resp, |data| {
-        apply_data(data, &mut acc, on_text).with_context(|| format!("bad stream frame: {data}"))
+        apply_data(data, &mut acc, on_delta).with_context(|| format!("bad stream frame: {data}"))
     })
     .await?;
 
@@ -196,7 +199,7 @@ impl Accum {
 pub fn apply_data(
     data: &str,
     acc: &mut Accum,
-    on_text: &mut (dyn FnMut(&str) + Send),
+    on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
 ) -> Result<bool> {
     if data.is_empty() {
         return Ok(false);
@@ -217,9 +220,17 @@ pub fn apply_data(
             acc.cut_off = true;
         }
         let delta = choice.delta;
+        if let Some(thinking) = delta
+            .reasoning_content
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| delta.reasoning.as_deref().filter(|s| !s.is_empty()))
+        {
+            on_delta(StreamDelta::Thinking(thinking));
+        }
         if let Some(text) = delta.content {
             if !text.is_empty() {
-                on_text(&text);
+                on_delta(StreamDelta::Text(&text));
                 acc.text.push_str(&text);
             }
         }
@@ -263,6 +274,10 @@ struct Delta {
     #[serde(default)]
     content: Option<String>,
     #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
     tool_calls: Option<Vec<TCallDelta>>,
 }
 
@@ -288,7 +303,7 @@ struct FnDelta {
 mod tests {
     use super::*;
 
-    fn noop() -> impl FnMut(&str) {
+    fn noop() -> impl FnMut(StreamDelta<'_>) {
         |_| {}
     }
 

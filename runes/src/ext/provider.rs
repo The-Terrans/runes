@@ -8,7 +8,7 @@ use runes_protocol::provider::{Completion, Registration, Request, Text, Thinking
 use serde_json::Value;
 
 use super::{Ext, Fail, Host};
-use crate::provider::{Msg, Reply, ToolDef};
+use crate::provider::{Msg, Reply, StreamDelta, ToolDef};
 
 impl Host {
     async fn registered(&self, name: &str) -> Option<(&Ext, &Registration)> {
@@ -89,7 +89,7 @@ impl Host {
         messages: &[Msg],
         tools: &[ToolDef],
         thinking: ThinkingLevel,
-        on_text: &mut (dyn FnMut(&str) + Send),
+        on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
     ) -> Result<Reply> {
         let (ext, registration) = self
             .registered(provider)
@@ -117,7 +117,14 @@ impl Host {
                                 .filter(|p| !p.text.is_empty())
                                 .ok_or_else(|| Fail::Error("invalid text fragment".into()))?;
                             text.push_str(&piece.text);
-                            on_text(&piece.text);
+                            on_delta(StreamDelta::Text(&piece.text));
+                        }
+                        "provider/thinking" => {
+                            let piece = serde_json::from_value::<Text>(data)
+                                .ok()
+                                .filter(|p| !p.text.is_empty())
+                                .ok_or_else(|| Fail::Error("invalid thinking fragment".into()))?;
+                            on_delta(StreamDelta::Thinking(&piece.text));
                         }
                         "provider/progress" => {}
                         _ => return Err(Fail::Error("unexpected provider notification".into())),

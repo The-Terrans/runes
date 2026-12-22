@@ -54,7 +54,14 @@ pub struct Reply {
 
 // ------------------------------------------------------------------- runner
 
-/// Open one streamed completion, passing each text delta to `on_text` as it arrives.
+/// One streamed piece from a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamDelta<'a> {
+    Text(&'a str),
+    Thinking(&'a str),
+}
+
+/// Open one streamed completion, passing each text or thinking delta to `on_delta` as it arrives.
 /// Returns the assistant's text, any tool calls it requested, and the token count.
 pub async fn stream_chat(
     host: &crate::ext::Host,
@@ -62,15 +69,15 @@ pub async fn stream_chat(
     msgs: &[Msg],
     tools: &[ToolDef],
     thinking: ThinkingLevel,
-    on_text: &mut (dyn FnMut(&str) + Send),
+    on_delta: &mut (dyn FnMut(StreamDelta<'_>) + Send),
 ) -> Result<Reply> {
     let msgs = for_model(msgs, &cfg.provider, &cfg.model);
     match cfg.kind {
-        Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, thinking, on_text).await,
-        Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, thinking, on_text).await,
-        Kind::Gemini => gemini::stream_chat(cfg, &msgs, tools, thinking, on_text).await,
+        Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, thinking, on_delta).await,
+        Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, thinking, on_delta).await,
+        Kind::Gemini => gemini::stream_chat(cfg, &msgs, tools, thinking, on_delta).await,
         Kind::Extension => {
-            host.stream_provider(&cfg.provider, &cfg.model, &msgs, tools, thinking, on_text)
+            host.stream_provider(&cfg.provider, &cfg.model, &msgs, tools, thinking, on_delta)
                 .await
         }
     }
