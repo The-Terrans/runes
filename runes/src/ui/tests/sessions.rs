@@ -76,6 +76,71 @@ async fn sessions_switch_without_reconnecting_and_restore_project_history() {
 }
 
 #[tokio::test]
+async fn info_reports_whole_log_across_clear_and_model_changes_without_adding_messages() {
+    use crate::provider::{Function, ToolCall, Usage};
+
+    let (url, _) = fake_provider(vec![]).await;
+    let mut ui = connect(&url, "session-info", vec![], &[], 65536).await;
+    ui.until(|v| kind(v) == "snapshot").await;
+    let dir = ui.dir.join(".runes/sessions");
+    let mut saved = Session::create_in(&dir, "", &ui.dir).await.unwrap();
+    let id = saved.id.clone();
+    let path = saved.path().to_owned();
+    saved.append(&Msg::user("private prompt")).await.unwrap();
+    let call = ToolCall {
+        id: "t1".into(),
+        kind: "function".into(),
+        function: Function {
+            name: "read".into(),
+            arguments: "{}".into(),
+        },
+        extra: None,
+    };
+    let mut reply = Msg::assistant(String::new(), vec![call]);
+    reply.provider = Some("example".into());
+    reply.model = Some("first".into());
+    let usage = Usage {
+        prompt_tokens: 100,
+        completion_tokens: 20,
+    };
+    saved.append_reply(&reply, Some(usage)).await.unwrap();
+    saved
+        .append(&Msg::tool("t1", "private result"))
+        .await
+        .unwrap();
+    saved
+        .append(&Msg::assistant("no usage".into(), vec![]))
+        .await
+        .unwrap();
+    saved.append_clear().await.unwrap();
+    saved.append(&Msg::user("another prompt")).await.unwrap();
+    reply.model = Some("second".into());
+    reply.tool_calls = None;
+    reply.content = Some("done".into());
+    saved.append_reply(&reply, Some(usage)).await.unwrap();
+    drop(saved);
+    ui.ask("command", json!({"name":"resume", "args":id})).await;
+    ui.ask("command", json!({"name":"rename", "args":"Parser work"}))
+        .await;
+    let before = std::fs::read(&path).unwrap();
+    let (result, _) = ui.ask("command", json!({"name":"info"})).await;
+    let text = result["result"]["text"].as_str().unwrap();
+    assert!(text.contains(&format!(
+        "Name: Parser work\nFile: {}\nID: {id}",
+        path.display()
+    )));
+    assert!(
+        text.contains("Messages\nTotal: 6\nUser: 2\nAssistant: 3\nTool calls: 1\nTool results: 1")
+    );
+    assert!(text.contains("Reported for 2 of 3 replies\nInput: 200\nOutput: 40\nTotal: 240"));
+    assert!(text.contains("example/first: 120 tokens"));
+    assert!(text.contains("example/second: 120 tokens"));
+    assert!(!text.contains("private"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    ui.finish().await;
+}
+
+#[tokio::test]
 async fn cleanup_only_removes_empty_sessions_when_they_are_left() {
     let (url, _) = fake_provider(vec![]).await;
     let mut ui = connect(&url, "empty-session", vec![], &[], 65536).await;
@@ -119,6 +184,8 @@ async fn failed_switch_keeps_the_original_agent_and_busy_turns_refuse_changes() 
     assert!(!events.iter().any(|e| kind(e) == "hello"));
     ui.ask("prompt", json!({"text":"go"})).await;
     ui.until(|v| kind(v) == "text").await;
+    let (info, _) = ui.ask("command", json!({"name":"info"})).await;
+    assert!(info["result"]["text"].as_str().unwrap().contains("User: 1"));
     for name in ["new", "resume", "rename", "delete"] {
         let (reply, _) = ui
             .ask("command", json!({"name":name, "args":saved.id}))

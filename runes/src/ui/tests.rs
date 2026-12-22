@@ -208,6 +208,7 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
             {"name": "login", "description": "Sign in through a provider extension", "from": "runes", "args": "[provider]"},
             {"name": "model", "description": "Switch the active model", "from": "runes", "args": "[provider/model]"},
             {"name": "thinking", "description": "Set thinking level (default, off, low, medium, high)", "from": "runes", "args": "[level]"},
+            {"name": "info", "description": "Show session details, messages, tools and token usage", "from": "runes"},
             {"name": "sessions", "description": "Browse and resume saved sessions", "from": "runes"},
             {"name": "new", "description": "Start a new session in this project", "from": "runes"},
             {"name": "rename", "description": "Rename this session", "from": "runes", "args": "<name>"},

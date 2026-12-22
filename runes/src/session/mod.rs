@@ -3,6 +3,7 @@
 mod find;
 mod id;
 mod replay;
+mod stats;
 mod store;
 #[cfg(test)]
 mod store_tests;
@@ -21,6 +22,7 @@ use crate::provider::{Msg, Usage};
 
 pub use find::session_cwd;
 pub use replay::History;
+pub use stats::stats;
 pub use store::{delete, exact, list, remove_if_empty, rename, Summary};
 
 /// A section's last line determines both its contents and its position.

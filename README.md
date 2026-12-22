@@ -87,10 +87,14 @@ as `openai`'s `base_url` or as a provider of its own
 | `--rpc` | no UI: speak the UI protocol on stdin/stdout, for editors and scripts |
 | `-h, --help` | usage |
 
-In runes-tui: `/help`, `/tools`, `/session` (shown by the TUI), `/clear`, `/compact [focus]`,
+In runes-tui: `/help`, `/tools`, `/info`, `/clear`, `/compact [focus]`,
 `/login [provider]`, `/model [provider/model]`, `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
 
 ### Manage sessions
+
+Use `/info` to see the current session's name, log path, ID, project, message and tool counts,
+and reported token usage by model. Totals include earlier turns even after `/clear` or compaction.
+They count only usage recorded with assistant replies, not the current context size or a bill.
 
 Open `/sessions` while idle. Type to filter by title, ID, or directory, press **Tab** to switch
 between this project and all projects, then use **↑/↓** and **Enter** to resume. **Esc** closes

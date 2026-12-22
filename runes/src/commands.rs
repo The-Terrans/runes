@@ -3,8 +3,8 @@
 /// Names extensions can't register: the engine's commands (`/clear`, `/compact`, `/login`,
 /// `/model`, `/quit` and its aliases) and the commands runes-tui handles itself.
 pub const BUILTIN: &[&str] = &[
-    "quit", "q", "exit", "help", "tools", "session", "config", "clear", "compact", "login",
-    "model", "thinking", "sessions", "new", "resume", "rename", "delete",
+    "quit", "q", "exit", "help", "tools", "info", "config", "clear", "compact", "login", "model",
+    "thinking", "sessions", "new", "resume", "rename", "delete",
 ];
 
 /// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.
@@ -26,6 +26,11 @@ pub const ENGINE: &[(&str, &str, &str)] = &[
         "thinking",
         "[level]",
         "Set thinking level (default, off, low, medium, high)",
+    ),
+    (
+        "info",
+        "",
+        "Show session details, messages, tools and token usage",
     ),
     ("sessions", "", "Browse and resume saved sessions"),
     ("new", "", "Start a new session in this project"),

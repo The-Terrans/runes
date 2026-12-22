@@ -7,6 +7,50 @@ use super::*;
 use crate::{runtime, session};
 
 impl Server {
+    /// Read-only even during a turn. Report only usage already saved by providers.
+    pub(super) async fn session_info(&self) -> Result<Value, (i64, String)> {
+        let path = self.session_path.clone();
+        let stats = spawn_blocking(move || session::stats(&path))
+            .await
+            .map_err(failed)?
+            .map_err(failed)?;
+        let mut lines = vec!["Session Info".to_string()];
+        if let Some(name) = stats.name {
+            lines.push(format!("Name: {name}"));
+        }
+        lines.extend([
+            format!("File: {}", self.session_path.display()),
+            format!("ID: {}", self.session_id),
+            format!("Project: {}", self.cwd.display()),
+            "\nMessages".into(),
+            format!("Total: {}", stats.messages),
+            format!("User: {}", stats.user),
+            format!("Assistant: {}", stats.assistant),
+            format!("Tool calls: {}", stats.calls),
+            format!("Tool results: {}", stats.results),
+            "\nTokens".into(),
+        ]);
+        if stats.assistant > 0 && stats.reported == 0 {
+            lines.push("Usage not reported".into());
+        } else {
+            if stats.reported < stats.assistant {
+                lines.push(format!(
+                    "Reported for {} of {} replies",
+                    stats.reported, stats.assistant
+                ));
+            }
+            lines.extend([
+                format!("Input: {}", stats.input),
+                format!("Output: {}", stats.output),
+                format!("Total: {}", stats.input.saturating_add(stats.output)),
+            ]);
+            for (model, count) in stats.by_model {
+                lines.push(format!("  {model}: {count} tokens"));
+            }
+        }
+        Ok(json!({"text": lines.join("\n")}))
+    }
+
     pub(super) async fn session_list(&self) -> Result<Value, (i64, String)> {
         let dir = self.host.runes_dir().join("sessions");
         let rows: Vec<session::Summary> = spawn_blocking(move || session::list(&dir))

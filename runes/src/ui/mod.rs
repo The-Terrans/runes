@@ -180,6 +180,7 @@ enum Flow {
 
 struct Server {
     session_id: String,
+    session_path: PathBuf,
     host: Arc<Host>,
     cwd: PathBuf,
     login: Option<tokio::task::JoinHandle<()>>,
@@ -203,6 +204,7 @@ impl Server {
     fn attach(engine: &Engine, outbox: Arc<Outbox>, next_id: u64) -> Self {
         let mut s = Self {
             session_id: engine.session_id.clone(),
+            session_path: engine.session_path.clone(),
             host: engine.host.clone(),
             cwd: engine.cwd.clone(),
             login: None,
@@ -335,6 +337,7 @@ impl Server {
             method::PROMPT => self.prompt(params).await,
             method::SESSIONS_LIST => self.session_list().await,
             method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
+                (_, Ok(p)) if p.name == "info" => self.session_info().await,
                 (true, _) => Err(busy()),
                 (_, Err(e)) => Err(e),
                 (false, Ok(p)) if p.name == "sessions" => self.session_list().await,
