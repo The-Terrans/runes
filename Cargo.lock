@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "runes"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "runes-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
