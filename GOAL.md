@@ -181,8 +181,13 @@ or UI commands. A provider failure ends the request; it never switches billing t
             with live ChatGPT and OpenRouter accounts before release.
 - [x] **0.7** — session management: `--list`, searchable `/sessions` picker, `/new`,
       `/name` and confirmed `/delete`
-- [ ] **0.8** — background mode: the engine keeps running after the last UI closes, and a UI can
-      reattach (needs a way to list running sessions and an idle shutdown)
+- [ ] **0.8** — background mode and message queue
+      - [ ] Keep the engine running after the last UI closes. List running sessions, reattach a UI,
+            and shut down idle sessions.
+      - [ ] Keep pending messages in the engine per session so disconnecting a UI doesn't lose them.
+      - [ ] Deliver steering messages at the next safe point during the current turn. Send follow-ups
+            automatically after the turn finishes.
+      - [ ] Let users view, edit and remove pending messages in the TUI.
 - [ ] **0.9** — multiple clients: several UIs on one session (first answer to a `ui/*` request
       wins; the engine stays up while any UI is connected)
 - [ ] **1.0** — consistent naming and stable contracts. Use the same name for the same concept

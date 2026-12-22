@@ -354,5 +354,7 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **0.8 — Background mode:** keep a session running and reattach a UI later.
+1. **0.8 — Background mode and message queue:** keep a session running and reattach a UI later.
+   Queue messages in the engine to steer the current turn or follow up after it finishes.
+   View, edit or remove pending messages in the TUI.
 2. **0.9 — Multiple clients:** connect several UIs to one session.
