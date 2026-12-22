@@ -18,7 +18,7 @@ async fn sessions_switch_without_reconnecting_and_restore_project_history() {
     drop(saved);
 
     let (reply, _) = ui
-        .ask("command", json!({"name":"rename", "args":"Fix tests"}))
+        .ask("command", json!({"name":"name", "args":"Fix tests"}))
         .await;
     assert!(reply.get("result").is_some(), "{reply}");
     let (list, _) = ui.ask("sessions/list", json!({})).await;
@@ -100,8 +100,8 @@ async fn info_reports_whole_log_across_clear_and_model_changes_without_adding_me
     reply.provider = Some("example".into());
     reply.model = Some("first".into());
     let usage = Usage {
-        prompt_tokens: 100,
-        completion_tokens: 20,
+        prompt_tokens: 12_500,
+        completion_tokens: 1_250,
     };
     saved.append_reply(&reply, Some(usage)).await.unwrap();
     saved
@@ -120,7 +120,7 @@ async fn info_reports_whole_log_across_clear_and_model_changes_without_adding_me
     saved.append_reply(&reply, Some(usage)).await.unwrap();
     drop(saved);
     ui.ask("command", json!({"name":"resume", "args":id})).await;
-    ui.ask("command", json!({"name":"rename", "args":"Parser work"}))
+    ui.ask("command", json!({"name":"name", "args":"Parser work"}))
         .await;
     let before = std::fs::read(&path).unwrap();
     let (result, _) = ui.ask("command", json!({"name":"info"})).await;
@@ -132,9 +132,11 @@ async fn info_reports_whole_log_across_clear_and_model_changes_without_adding_me
     assert!(
         text.contains("Messages\nTotal: 6\nUser: 2\nAssistant: 3\nTool calls: 1\nTool results: 1")
     );
-    assert!(text.contains("Reported for 2 of 3 replies\nInput: 200\nOutput: 40\nTotal: 240"));
-    assert!(text.contains("example/first: 120 tokens"));
-    assert!(text.contains("example/second: 120 tokens"));
+    assert!(
+        text.contains("Reported for 2 of 3 replies\nInput: 25.000\nOutput: 2.500\nTotal: 27.500")
+    );
+    assert!(text.contains("example/first: 13.750 tokens"));
+    assert!(text.contains("example/second: 13.750 tokens"));
     assert!(!text.contains("private"));
     assert_eq!(std::fs::read(path).unwrap(), before);
     ui.finish().await;
@@ -186,7 +188,7 @@ async fn failed_switch_keeps_the_original_agent_and_busy_turns_refuse_changes() 
     ui.until(|v| kind(v) == "text").await;
     let (info, _) = ui.ask("command", json!({"name":"info"})).await;
     assert!(info["result"]["text"].as_str().unwrap().contains("User: 1"));
-    for name in ["new", "resume", "rename", "delete"] {
+    for name in ["new", "resume", "name", "delete"] {
         let (reply, _) = ui
             .ask("command", json!({"name":name, "args":saved.id}))
             .await;

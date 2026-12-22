@@ -341,7 +341,7 @@ impl Server {
                 (true, _) => Err(busy()),
                 (_, Err(e)) => Err(e),
                 (false, Ok(p)) if p.name == "sessions" => self.session_list().await,
-                (false, Ok(p)) if matches!(p.name.as_str(), "rename" | "delete") => {
+                (false, Ok(p)) if matches!(p.name.as_str(), "name" | "delete") => {
                     self.edit_session(p).await
                 }
                 (false, Ok(p)) if matches!(p.name.as_str(), "new" | "resume") => {

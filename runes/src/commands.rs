@@ -4,7 +4,7 @@
 /// `/model`, `/quit` and its aliases) and the commands runes-tui handles itself.
 pub const BUILTIN: &[&str] = &[
     "quit", "q", "exit", "help", "tools", "info", "config", "clear", "compact", "login", "model",
-    "thinking", "sessions", "new", "resume", "rename", "delete",
+    "thinking", "sessions", "new", "resume", "name", "delete",
 ];
 
 /// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.
@@ -34,7 +34,7 @@ pub const ENGINE: &[(&str, &str, &str)] = &[
     ),
     ("sessions", "", "Browse and resume saved sessions"),
     ("new", "", "Start a new session in this project"),
-    ("rename", "<name>", "Rename this session"),
+    ("name", "<name>", "Name this session"),
     ("delete", "", "Choose a saved session to delete"),
     ("quit", "", "Stop the turn, write the log, and exit"),
 ];

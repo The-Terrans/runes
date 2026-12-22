@@ -211,7 +211,7 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
             {"name": "info", "description": "Show session details, messages, tools and token usage", "from": "runes"},
             {"name": "sessions", "description": "Browse and resume saved sessions", "from": "runes"},
             {"name": "new", "description": "Start a new session in this project", "from": "runes"},
-            {"name": "rename", "description": "Rename this session", "from": "runes", "args": "<name>"},
+            {"name": "name", "description": "Name this session", "from": "runes", "args": "<name>"},
             {"name": "delete", "description": "Choose a saved session to delete", "from": "runes"},
             {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
         ])

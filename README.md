@@ -100,7 +100,7 @@ Open `/sessions` while idle. Type to filter by title, ID, or directory, press **
 between this project and all projects, then use **↑/↓** and **Enter** to resume. **Esc** closes
 without switching. The picker restores the saved project directory, model and conversation.
 
-- `/rename Fix parser tests` gives the current session a `[named]` title. Otherwise `/sessions`
+- `/name Fix parser tests` gives the current session a `[named]` title. Otherwise `/sessions`
   and `--list` show `[prompt]` with the first prompt, or `No prompt yet` if there isn't one.
 - `/new` starts a separate log in the current project using the configured model defaults.
   Unlike `/clear`, it leaves the old conversation available to resume.

@@ -180,7 +180,7 @@ or UI commands. A provider failure ends the request; it never switches billing t
       - [x] Verify [the full flow](docs/0.6-PROVIDER_EXTENSIONS_DESIGN.md#implementation-and-acceptance-checks)
             with live ChatGPT and OpenRouter accounts before release.
 - [x] **0.7** — session management: `--list`, searchable `/sessions` picker, `/new`,
-      `/rename` and confirmed `/delete`
+      `/name` and confirmed `/delete`
 - [ ] **0.8** — background mode: the engine keeps running after the last UI closes, and a UI can
       reattach (needs a way to list running sessions and an idle shutdown)
 - [ ] **0.9** — multiple clients: several UIs on one session (first answer to a `ui/*` request

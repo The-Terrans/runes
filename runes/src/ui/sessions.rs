@@ -6,6 +6,18 @@ use tokio::task::spawn_blocking;
 use super::*;
 use crate::{runtime, session};
 
+fn fmt_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 impl Server {
     /// Read-only even during a turn. Report only usage already saved by providers.
     pub(super) async fn session_info(&self) -> Result<Value, (i64, String)> {
@@ -40,12 +52,15 @@ impl Server {
                 ));
             }
             lines.extend([
-                format!("Input: {}", stats.input),
-                format!("Output: {}", stats.output),
-                format!("Total: {}", stats.input.saturating_add(stats.output)),
+                format!("Input: {}", fmt_thousands(stats.input)),
+                format!("Output: {}", fmt_thousands(stats.output)),
+                format!(
+                    "Total: {}",
+                    fmt_thousands(stats.input.saturating_add(stats.output))
+                ),
             ]);
             for (model, count) in stats.by_model {
-                lines.push(format!("  {model}: {count} tokens"));
+                lines.push(format!("  {model}: {} tokens", fmt_thousands(count)));
             }
         }
         Ok(json!({"text": lines.join("\n")}))
@@ -65,9 +80,9 @@ impl Server {
         let current = self.session_id.clone();
         spawn_blocking(move || {
             let arg = p.args.trim();
-            if p.name == "rename" {
+            if p.name == "name" {
                 session::rename(&dir, &current, arg)?;
-                Ok(json!({"text": "Session renamed."}))
+                Ok(json!({"text": "Session named."}))
             } else {
                 if arg == current {
                     bail!("Cannot delete the active session. Switch sessions first.");
