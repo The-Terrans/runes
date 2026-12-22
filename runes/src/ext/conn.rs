@@ -78,8 +78,8 @@ pub struct Ext {
     next_id: AtomicU64,
     timeouts: AtomicU32,
     bad_lines: AtomicU32,
-    /// Open `ui/confirm` and `ui/select` requests. Event timeouts pause while this is > 0.
-    pub asks: watch::Sender<usize>,
+    /// (Open questions, UI connected). Detached human waits don't consume work timeouts.
+    pub asks: watch::Sender<(usize, bool)>,
     child: Mutex<Option<Child>>,
     log: Mutex<Option<std::fs::File>>,
     /// Called once with a one-line reason when the extension gets disabled.
@@ -122,7 +122,7 @@ impl Ext {
             next_id: AtomicU64::new(0),
             timeouts: AtomicU32::new(0),
             bad_lines: AtomicU32::new(0),
-            asks: watch::channel(0).0,
+            asks: watch::channel((0, true)).0,
             child: Mutex::new(None),
             log: Mutex::new(log),
             on_disable,
@@ -254,7 +254,9 @@ impl Ext {
         let mut asks = self.asks.subscribe();
         let mut left = limit;
         loop {
-            let asking = wait == Wait::Event && *asks.borrow_and_update() > 0;
+            let (questions, attached) = *asks.borrow_and_update();
+            let asking =
+                questions > 0 && (wait == Wait::Event || (wait == Wait::Work && !attached));
             let started = Instant::now();
             tokio::select! {
                 r = &mut rx => return match r {

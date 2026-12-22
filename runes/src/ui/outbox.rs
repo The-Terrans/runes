@@ -19,6 +19,8 @@ const OPEN: u8 = 0;
 const CLOSING: u8 = 1;
 /// Overflowed or the pipe broke: nothing more is written.
 const DEAD: u8 = 2;
+/// No UI attached: silently drop outgoing lines without triggering `dead`.
+const DETACHED: u8 = 3;
 
 pub struct Outbox {
     queue: Mutex<Queue>,
@@ -28,6 +30,16 @@ pub struct Outbox {
 }
 
 impl Outbox {
+    /// A sink outbox for a detached persistent engine: drops writes and never dies.
+    pub fn detached() -> Arc<Outbox> {
+        Arc::new(Outbox {
+            queue: Mutex::new(Queue::new(text_line)),
+            wake: Notify::new(),
+            state: AtomicU8::new(DETACHED),
+            dead: watch::channel(false).0,
+        })
+    }
+
     /// Start the writer task on `w`.
     pub fn spawn<W>(mut w: W) -> (Arc<Outbox>, JoinHandle<()>)
     where

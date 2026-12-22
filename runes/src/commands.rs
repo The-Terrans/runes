@@ -4,7 +4,7 @@
 /// `/model`, `/quit` and its aliases) and the commands runes-tui handles itself.
 pub const BUILTIN: &[&str] = &[
     "quit", "q", "exit", "help", "tools", "info", "config", "clear", "compact", "login", "model",
-    "thinking", "sessions", "new", "resume", "name", "delete",
+    "thinking", "sessions", "new", "resume", "name", "delete", "queue",
 ];
 
 /// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.
@@ -36,7 +36,7 @@ pub const ENGINE: &[(&str, &str, &str)] = &[
     ("new", "", "Start a new session in this project"),
     ("name", "<name>", "Name this session"),
     ("delete", "", "Choose a saved session to delete"),
-    ("quit", "", "Stop the turn, write the log, and exit"),
+    ("quit", "", "Detach the UI (in --rpc, stop the engine)"),
 ];
 
 /// A valid command name: letters, digits, and `-`.
@@ -60,9 +60,12 @@ options:
   -r, --resume <id>     resume a session by id, or any unique part of it
   -c, --continue        resume the newest session started in this directory
       --list            list saved sessions across projects, most recently active first
+      --running         list running background sessions
+      --attach <id>     attach a UI to a running background session
+      --stop <id>       stop an idle running background session
   -C, --cwd <path>      working directory for tools (default: cwd)
       --ui <command>    start this UI instead of the configured one
-      --rpc             no UI: speak the UI protocol on stdin/stdout
+      --rpc             no UI: speak the UI protocol on stdin/stdout (foreground)
   -h, --help            this text
 
 env:

@@ -55,6 +55,7 @@ pub struct Host {
     registry: OnceLock<Registry>,
     ready: watch::Sender<bool>,
     ui_requests: Mutex<HashMap<u64, oneshot::Sender<UiReply>>>,
+    ui_attached: watch::Sender<bool>,
     next_ui_request: AtomicU64,
     next_call: AtomicU64,
 }
@@ -96,6 +97,7 @@ impl Host {
             registry: OnceLock::new(),
             ready,
             ui_requests: Mutex::new(HashMap::new()),
+            ui_attached: watch::channel(true).0,
             next_ui_request: AtomicU64::new(1),
             next_call: AtomicU64::new(1),
         }
@@ -281,13 +283,47 @@ impl Host {
 
     // ------------------------------------------------------------ UI requests
 
+    pub fn set_ui_attached(&self, attached: bool) {
+        self.ui_attached.send_replace(attached);
+        for ext in &self.exts {
+            ext.asks.send_modify(|state| state.1 = attached);
+        }
+    }
+
+    pub fn ui_pending(&self, id: u64) -> bool {
+        self.ui_requests.lock().unwrap().contains_key(&id)
+    }
+
+    // Count only time with a UI connected. Reconnecting does not reset the budget.
+    async fn wait_for_answer(
+        &self,
+        mut rx: oneshot::Receiver<UiReply>,
+        mut left: Duration,
+    ) -> Option<UiReply> {
+        let mut attached = self.ui_attached.subscribe();
+        loop {
+            let active = *attached.borrow_and_update();
+            let started = tokio::time::Instant::now();
+            tokio::select! {
+                biased;
+                reply = &mut rx => return reply.ok(),
+                _ = attached.changed() => {
+                    if active {
+                        left = left.saturating_sub(started.elapsed());
+                    }
+                }
+                _ = tokio::time::sleep(left), if active => return None,
+            }
+        }
+    }
+
     /// Forward `ui/confirm` or `ui/select` to the UI and wait for `answer`. The asking
     /// extension's event timeouts pause meanwhile, and the others get `ui_prompt`.
     async fn ui_request(&self, from: &Ext, request: UiRequest) -> UiReply {
         let id = self.next_ui_request.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.ui_requests.lock().unwrap().insert(id, tx);
-        from.asks.send_modify(|n| *n += 1);
+        from.asks.send_modify(|state| state.0 += 1);
         let fallback = request.no_answer();
         let (kind, title) = match &request {
             UiRequest::Confirm { text } => ("confirm", text.clone()),
@@ -300,7 +336,7 @@ impl Host {
         });
         if !shown {
             self.ui_requests.lock().unwrap().remove(&id);
-            from.asks.send_modify(|n| *n -= 1);
+            from.asks.send_modify(|state| state.0 -= 1);
             return fallback;
         }
         self.hook_notify_except(
@@ -308,10 +344,9 @@ impl Host {
             json!({"kind": kind, "title": title, "from": from.name}),
             Some(&from.name),
         );
-        let reply = match tokio::time::timeout(UI_REQUEST_TIMEOUT, rx).await {
-            Ok(Ok(r)) => r,
-            // Timed out, or the UI is gone.
-            _ => {
+        let reply = match self.wait_for_answer(rx, UI_REQUEST_TIMEOUT).await {
+            Some(r) => r,
+            None => {
                 self.ui_requests.lock().unwrap().remove(&id);
                 self.emit(Event::Notice(format!(
                     "{}'s question got no answer in time; answered no",
@@ -320,7 +355,7 @@ impl Host {
                 fallback
             }
         };
-        from.asks.send_modify(|n| *n -= 1);
+        from.asks.send_modify(|state| state.0 -= 1);
         reply
     }
 
@@ -360,5 +395,60 @@ async fn handshake(ext: &Ext, params: Value) {
         Err(Fail::Timeout) => ext.disable("no reply to initialize within 5 s"),
         Err(Fail::Error(e)) => ext.disable(&format!("initialize failed: {e}")),
         Err(Fail::Gone) => {} // already disabled, with its own warning
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_command_waiting_for_a_detached_ui_does_not_expire() {
+        use crate::agent::tests::ext::{rig, with};
+
+        let body = r#"
+for m in messages():
+    if m.get('method') == 'initialize':
+        init(m, commands=[{'name': 'ask', 'description': 'Ask'}])
+    elif m.get('method') == 'command':
+        answer = call('ui/select', {'title': 'Choose', 'options': ['one', 'two']})
+        reply(m, {'text': answer['choice']})
+"#;
+        let ext = with("picker", json!({"timeouts": {"commands": 200}}), body);
+        let mut r = rig("", "detached-command", vec![ext]).await;
+        let host = r.host.clone();
+        let command = tokio::spawn(async move { host.run_command("ask", "").await });
+        let id = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Event::UiRequest { id, .. } = r.rx.recv().await.unwrap() {
+                    break id;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        r.host.set_ui_attached(false);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(r.host.ui_pending(id));
+        r.host.set_ui_attached(true);
+        r.host.answer(id, UiReply::Select(Some("two".into())));
+        assert_eq!(command.await.unwrap().unwrap().text.as_deref(), Some("two"));
+        assert!(!r.host.ui_pending(id));
+        r.finish().await;
+    }
+
+    #[tokio::test]
+    async fn detached_questions_wait_until_a_ui_can_answer() {
+        let host = Host::empty(mpsc::unbounded_channel().0);
+        let (tx, rx) = oneshot::channel();
+        host.set_ui_attached(false);
+        let answer = host.wait_for_answer(rx, Duration::from_millis(10));
+        tokio::pin!(answer);
+        assert!(tokio::time::timeout(Duration::from_millis(30), &mut answer)
+            .await
+            .is_err());
+        host.set_ui_attached(true);
+        tx.send(UiReply::Confirm(true)).unwrap();
+        assert!(matches!(answer.await, Some(UiReply::Confirm(true))));
     }
 }

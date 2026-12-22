@@ -84,7 +84,7 @@ impl Agent {
         focus: Option<String>,
         mut cancel: watch::Receiver<bool>,
         reply: oneshot::Sender<Result<RunReply, String>>,
-    ) {
+    ) -> bool {
         let result = match self.compact(focus.as_deref(), &mut cancel).await {
             Ok(Some(c)) => {
                 self.settle();
@@ -101,7 +101,10 @@ impl Agent {
             Err(Stop::Cancelled) => Err("/compact cancelled".into()),
             Err(Stop::Failed(e)) => Err(format!("compaction failed: {e:#}")),
         };
+        let ok = result.is_ok();
+        *self.active_cancel.lock().unwrap() = None;
         let _ = reply.send(result);
+        ok
     }
 
     /// Summarise the older part of the conversation and keep the newest messages.

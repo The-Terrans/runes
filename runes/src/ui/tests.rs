@@ -3,6 +3,7 @@
 
 mod login;
 mod model;
+mod queue;
 mod sessions;
 
 use std::time::Instant;
@@ -77,6 +78,8 @@ async fn connect(
     let thinking = agent.thinking();
     let context = agent.context_info();
     let transcript = agent.transcript();
+    let pending = agent.pending();
+    let active_cancel = agent.active_cancel();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));
 
     let agent_handle = engine_task.abort_handle();
@@ -86,6 +89,8 @@ async fn connect(
         commands: command_tx,
         events: event_rx,
         transcript,
+        pending,
+        active_cancel,
         session_id: engine_info.0,
         session_path: engine_info.1,
         model: "mock".into(),
@@ -213,7 +218,7 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
             {"name": "new", "description": "Start a new session in this project", "from": "runes"},
             {"name": "name", "description": "Name this session", "from": "runes", "args": "<name>"},
             {"name": "delete", "description": "Choose a saved session to delete", "from": "runes"},
-            {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
+            {"name": "quit", "description": "Detach the UI (in --rpc, stop the engine)", "from": "runes"}
         ])
     );
     let tools: Vec<_> = h["tools"]

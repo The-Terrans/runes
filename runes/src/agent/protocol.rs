@@ -44,6 +44,8 @@ pub enum Event {
     ContextUpdated {
         context: ContextInfo,
     },
+    /// The session's pending message queue changed. UI-only (sent as `queue/changed`).
+    QueueChanged,
     /// Sent exactly once per turn, after every other event for that turn.
     TurnEnd {
         elapsed: Duration,
@@ -154,4 +156,6 @@ pub enum Command {
         cancel: watch::Receiver<bool>,
         reply: oneshot::Sender<Result<RunReply, String>>,
     },
+    /// Start the next queued message as a turn if the engine is idle.
+    DrainQueue,
 }

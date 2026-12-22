@@ -23,11 +23,13 @@ use crate::session::Session;
 use crate::tools;
 
 mod compaction;
+mod pending;
 mod protocol;
 #[cfg(test)]
 pub(crate) mod tests;
 mod turn_start;
 
+pub use pending::{PendingQueue, QueueError};
 pub use protocol::*;
 pub use turn_start::Fresh;
 
@@ -45,6 +47,10 @@ pub struct Agent {
     /// The conversation between turns, without the system prompt. A UI's `snapshot`
     /// reads it; the turn in progress is tracked from events instead.
     settled: Arc<Mutex<Vec<Msg>>>,
+    /// Pending steering and follow-up messages for this session.
+    pending: Arc<Mutex<PendingQueue>>,
+    /// Cancel switch of the currently running turn, shared with the UI server.
+    active_cancel: Arc<Mutex<Option<watch::Sender<bool>>>>,
     /// Token counts and the context window, for compaction.
     compaction: compact::State,
     compaction_enabled: bool,
@@ -58,6 +64,8 @@ pub struct Agent {
 /// runs, UI answers are still delivered; other commands wait their turn.
 pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
     let host = agent.host.clone();
+    let pending = agent.pending();
+    let active_cancel = agent.active_cancel();
     let mut backlog = VecDeque::new();
     let mut open = true;
     loop {
@@ -69,7 +77,7 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
             },
         };
         let agent = &mut agent;
-        let mut work: Pin<Box<dyn Future<Output = ()> + Send + '_>> = match cmd {
+        let mut work: Pin<Box<dyn Future<Output = bool> + Send + '_>> = match cmd {
             Command::Answer { id, reply } => {
                 host.answer(id, reply);
                 continue;
@@ -95,7 +103,7 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
                 continue;
             }
             Command::Prompt { text, cancel } => {
-                Box::pin(async move { agent.prompt(&text, cancel).await })
+                Box::pin(async move { agent.prompt(&text, cancel).await == Outcome::Done })
             }
             Command::Run {
                 name,
@@ -108,16 +116,31 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
                 cancel,
                 reply,
             } => Box::pin(agent.compact_command(focus, cancel, reply)),
+            Command::DrainQueue => {
+                let Some(next) = agent.pop_queued_turn() else {
+                    continue;
+                };
+                let (cancel_tx, cancel_rx) = watch::channel(false);
+                *active_cancel.lock().unwrap() = Some(cancel_tx);
+                Box::pin(async move { agent.prompt(&next.text, cancel_rx).await == Outcome::Done })
+            }
         };
-        loop {
+        let should_drain = loop {
             tokio::select! {
-                _ = &mut work => break,
+                done = &mut work => break done,
                 cmd = commands.recv(), if open => match cmd {
                     Some(Command::Answer { id, reply }) => host.answer(id, reply),
                     Some(other) => backlog.push_back(other),
                     None => open = false,
                 },
             }
+        };
+        if should_drain && open {
+            if !pending.lock().unwrap().is_empty() {
+                backlog.push_front(Command::DrainQueue);
+            }
+        } else {
+            backlog.retain(|c| !matches!(c, Command::DrainQueue));
         }
         if !open && backlog.is_empty() {
             break;
@@ -165,6 +188,8 @@ impl Agent {
             session,
             host,
             settled,
+            pending: Arc::new(Mutex::new(PendingQueue::new())),
+            active_cancel: Arc::new(Mutex::new(None)),
             compaction,
             compaction_enabled: false,
             thinking,
@@ -297,6 +322,37 @@ impl Agent {
         self.settled.clone()
     }
 
+    /// Pending steering and follow-up messages for this session.
+    pub fn pending(&self) -> Arc<Mutex<PendingQueue>> {
+        self.pending.clone()
+    }
+
+    /// Cancel switch of the currently running turn, if any.
+    pub fn active_cancel(&self) -> Arc<Mutex<Option<watch::Sender<bool>>>> {
+        self.active_cancel.clone()
+    }
+
+    fn pop_queued_turn(&self) -> Option<runes_protocol::ui::QueuedMessage> {
+        let next = self.pending.lock().unwrap().pop_next_after_turn()?;
+        self.emit(Event::QueueChanged);
+        Some(next)
+    }
+
+    /// Drain pending steering messages, append them to the conversation and session log,
+    /// and notify the UI. Returns true if at least one steering message was delivered.
+    async fn deliver_steers(&mut self) -> bool {
+        let steers = self.pending.lock().unwrap().drain_steers();
+        if steers.is_empty() {
+            return false;
+        }
+        self.emit(Event::QueueChanged);
+        for msg in steers {
+            self.push(Msg::user(msg.text.clone())).await;
+            self.emit(Event::Notice(format!("Steering: {}", msg.text)));
+        }
+        true
+    }
+
     fn settle(&self) {
         *self.settled.lock().unwrap() = self.msgs[1..].to_vec();
     }
@@ -314,7 +370,7 @@ impl Agent {
 
     /// Run one user prompt to completion, cancellation, or failure.
     /// Always ends with exactly one `Event::TurnEnd`.
-    pub async fn prompt(&mut self, input: &str, cancel: watch::Receiver<bool>) {
+    pub async fn prompt(&mut self, input: &str, cancel: watch::Receiver<bool>) -> Outcome {
         self.host.ready().await;
         let started = Instant::now();
         self.emit(Event::TurnStart {
@@ -330,8 +386,10 @@ impl Agent {
         let elapsed = started.elapsed();
         // Before TurnEnd, so a snapshot taken after it includes the whole turn.
         self.settle();
+        *self.active_cancel.lock().unwrap() = None;
         self.emit(Event::TurnEnd { elapsed, outcome });
         self.host.turn_end(outcome, elapsed);
+        outcome
     }
 
     /// Run an extension's `/command`. If its reply has a `prompt`, run that as a turn.
@@ -341,7 +399,7 @@ impl Agent {
         args: String,
         mut cancel: watch::Receiver<bool>,
         reply: oneshot::Sender<Result<RunReply, String>>,
-    ) {
+    ) -> bool {
         self.host.ready().await;
         let result = tokio::select! {
             biased;
@@ -350,15 +408,22 @@ impl Agent {
         };
         match result {
             Err(e) => {
+                *self.active_cancel.lock().unwrap() = None;
                 let _ = reply.send(Err(e));
+                false
             }
             Ok(r) => {
+                if r.prompt.is_none() {
+                    *self.active_cancel.lock().unwrap() = None;
+                }
                 let _ = reply.send(Ok(RunReply {
                     text: r.text,
                     turn: r.prompt.is_some(),
                 }));
                 if let Some(prompt) = r.prompt {
-                    self.prompt(&prompt, cancel).await;
+                    self.prompt(&prompt, cancel).await == Outcome::Done
+                } else {
+                    true
                 }
             }
         }
@@ -384,6 +449,8 @@ impl Agent {
                 if let Err(outcome) = self.start_turn(input, &mut cancel).await {
                     return Ok(outcome);
                 }
+            } else {
+                self.deliver_steers().await;
             }
 
             let Some(cfg) = self.cfg.as_ref() else {
@@ -439,6 +506,9 @@ impl Agent {
                 return Ok(Outcome::Done);
             }
             if calls.is_empty() {
+                if step + 1 < MAX_STEPS && !is_cancelled(&cancel) && self.deliver_steers().await {
+                    continue;
+                }
                 return Ok(Outcome::Done);
             }
 

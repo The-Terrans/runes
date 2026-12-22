@@ -2,7 +2,9 @@
 //! stdin/stdout (`--rpc`), and translates between it and the engine's channels.
 //! See docs/0.3-UI_DESIGN.md.
 
+pub mod daemon;
 mod launch;
+mod lifecycle;
 mod login;
 mod mirror;
 mod model;
@@ -23,17 +25,21 @@ use runes_protocol::provider::ThinkingLevel;
 use runes_protocol::rpc::{self, code, Message};
 use runes_protocol::ui::{
     self as wire, method, CommandParams, CommandResult, CompactParams, ConfirmParams, ConfirmReply,
-    ContextInfo, Hello, NotifyParams, PromptParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
+    ContextInfo, Hello, NotifyParams, PromptParams, QueueAddParams, QueueChangedParams,
+    QueueEditParams, QueueRemoveParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
 };
 use runes_protocol::Msg;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::agent::{Command, Event, Outcome, RunReply, UiReply, UiRequest};
+use crate::agent::{
+    Command, Event, Outcome, PendingQueue, QueueError, RunReply, UiReply, UiRequest,
+};
 use crate::commands;
 use crate::ext::{now_ms, Host};
-pub use launch::{launch, Launched};
+pub use launch::launch;
+pub use lifecycle::serve_daemon;
 use mirror::Mirror;
 use outbox::Outbox;
 
@@ -48,6 +54,10 @@ pub struct Engine {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The conversation between turns, for `snapshot`.
     pub transcript: Arc<Mutex<Vec<Msg>>>,
+    /// Pending steering and follow-up messages for this session.
+    pub pending: Arc<Mutex<PendingQueue>>,
+    /// Cancel switch of the active turn, shared with the engine.
+    pub active_cancel: Arc<Mutex<Option<watch::Sender<bool>>>>,
     pub session_id: String,
     pub session_path: PathBuf,
     pub model: String,
@@ -64,14 +74,25 @@ pub type SavedSession = Option<(String, PathBuf)>;
 
 impl Engine {
     async fn shutdown(self) -> SavedSession {
+        // A follow-up started by the engine has no client-owned cancel sender.
+        if let Some(cancel) = self.active_cancel.lock().unwrap().take() {
+            let _ = cancel.send(true);
+        }
         drop(self.commands);
         // Allow the cancelled turn to finish writing its log, but don't wait on a stuck tool.
         let stopped = tokio::time::timeout(Duration::from_secs(2), self.task).await;
         self.host.shutdown().await;
         if matches!(stopped, Ok(Ok(()))) {
             let path = self.session_path.clone();
-            let cleanup =
-                tokio::task::spawn_blocking(move || crate::session::remove_if_empty(&path));
+            let cleanup = tokio::task::spawn_blocking(move || {
+                let removed = crate::session::remove_if_empty(&path)?;
+                if removed {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::remove_dir(parent);
+                    }
+                }
+                Ok::<bool, anyhow::Error>(removed)
+            });
             if matches!(cleanup.await, Ok(Ok(true))) {
                 return None;
             }
@@ -191,6 +212,12 @@ struct Server {
     mirror: Mirror,
     /// Cancel switch of the running turn or command.
     busy: Option<watch::Sender<bool>>,
+    /// Cancel switch of the active turn (shared with the engine for follow-ups and reconnects).
+    active_cancel: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    /// Whether a turn is currently running (including engine-started follow-up turns).
+    turn_running: bool,
+    /// Pending steering and follow-up messages for this session.
+    pending: Arc<Mutex<PendingQueue>>,
     /// The `command` request waiting for the engine: (request id, reply).
     command: Option<(Value, oneshot::Receiver<Result<RunReply, String>>)>,
     /// Our request id → (the host's id, what was asked).
@@ -200,9 +227,8 @@ struct Server {
 }
 
 impl Server {
-    /// Events from the handshake wait in the channel and follow the snapshot.
-    fn attach(engine: &Engine, outbox: Arc<Outbox>, next_id: u64) -> Self {
-        let mut s = Self {
+    fn new(engine: &Engine, outbox: Arc<Outbox>, next_id: u64) -> Self {
+        Self {
             session_id: engine.session_id.clone(),
             session_path: engine.session_path.clone(),
             host: engine.host.clone(),
@@ -213,12 +239,25 @@ impl Server {
             commands: engine.commands.clone(),
             mirror: Mirror::default(),
             busy: None,
+            active_cancel: engine.active_cancel.clone(),
+            turn_running: false,
+            pending: engine.pending.clone(),
             command: None,
             ui_requests: HashMap::new(),
             next_id,
             log: engine.log.clone(),
-        };
-        s.send(wire::Event::Hello(Hello {
+        }
+    }
+
+    /// Events from the handshake wait in the channel and follow the snapshot.
+    fn attach(engine: &Engine, outbox: Arc<Outbox>, next_id: u64) -> Self {
+        let mut s = Self::new(engine, outbox, next_id);
+        s.send_hello_snapshot(engine);
+        s
+    }
+
+    fn send_hello_snapshot(&mut self, engine: &Engine) {
+        self.send(wire::Event::Hello(Hello {
             session_id: engine.session_id.clone(),
             session_path: engine.session_path.to_string_lossy().into(),
             model: engine.model.clone(),
@@ -231,16 +270,24 @@ impl Server {
             tools: engine.host.tool_list(),
         }));
         let messages = engine.transcript.lock().unwrap().clone();
-        s.send(wire::Event::Snapshot(Snapshot {
+        self.send(wire::Event::Snapshot(Snapshot {
             messages,
-            running: s.mirror.running(),
+            running: self.mirror.running(),
         }));
         if engine.model.is_empty() {
-            s.send(wire::Event::Notice {
+            self.send(wire::Event::Notice {
                 text: crate::config::NO_MODEL.into(),
             });
         }
-        s
+    }
+
+    /// Send the session's current pending message queue to the attached UI.
+    pub(crate) fn send_queue(&self) {
+        let messages = self.pending.lock().unwrap().snapshot();
+        self.outbox.line(rpc::notification(
+            method::QUEUE_CHANGED,
+            QueueChangedParams { messages },
+        ));
     }
 
     fn send(&mut self, ev: wire::Event) {
@@ -251,7 +298,10 @@ impl Server {
 
     fn on_event(&mut self, ev: Event) {
         let wire = match ev {
-            Event::TurnStart { prompt } => wire::Event::TurnStart { prompt },
+            Event::TurnStart { prompt } => {
+                self.turn_running = true;
+                wire::Event::TurnStart { prompt }
+            }
             Event::Text(text) => wire::Event::Text { text },
             Event::Thinking(text) => wire::Event::Thinking { text },
             Event::ToolStart { id, name, args } => wire::Event::ToolStart {
@@ -266,8 +316,13 @@ impl Server {
             Event::ThinkingChanged { thinking } => wire::Event::ThinkingChanged { thinking },
             Event::ThinkingOptions { levels } => wire::Event::ThinkingOptions { levels },
             Event::ContextUpdated { context } => wire::Event::ContextUpdated { context },
+            Event::QueueChanged => {
+                self.send_queue();
+                return;
+            }
             Event::TurnEnd { elapsed, outcome } => {
                 self.busy = None;
+                self.turn_running = false;
                 wire::Event::TurnEnd {
                     outcome: match outcome {
                         Outcome::Done => wire::Outcome::Done,
@@ -335,6 +390,9 @@ impl Server {
         let (m, params) = engine_command(m, params);
         let result = match m {
             method::PROMPT => self.prompt(params).await,
+            method::QUEUE_ADD => self.queue_add(params).await,
+            method::QUEUE_EDIT => self.queue_edit(params),
+            method::QUEUE_REMOVE => self.queue_remove(params),
             method::SESSIONS_LIST => self.session_list().await,
             method::COMMAND => match (self.is_busy(), parse::<CommandParams>(params)) {
                 (_, Ok(p)) if p.name == "info" => self.session_info().await,
@@ -345,9 +403,17 @@ impl Server {
                     self.edit_session(p).await
                 }
                 (false, Ok(p)) if matches!(p.name.as_str(), "new" | "resume") => {
-                    match self.prepare_session(p).await {
-                        Ok(ready) => return Flow::Switch(Box::new(ready), id),
-                        Err(e) => Err((code::FAILED, e.to_string())),
+                    if !self.pending.lock().unwrap().is_empty() {
+                        Err((
+                            code::FAILED,
+                            "cannot switch sessions while messages are queued; remove them first"
+                                .into(),
+                        ))
+                    } else {
+                        match self.prepare_session(p).await {
+                            Ok(ready) => return Flow::Switch(Box::new(ready), id),
+                            Err(e) => Err((code::FAILED, e.to_string())),
+                        }
                     }
                 }
                 (false, Ok(p)) if p.name == "login" => {
@@ -406,6 +472,9 @@ impl Server {
                 if let Some(cancel) = &self.busy {
                     let _ = cancel.send(true);
                 }
+                if let Some(cancel) = self.active_cancel.lock().unwrap().as_ref() {
+                    let _ = cancel.send(true);
+                }
                 Ok(json!({}))
             }
             method::CLEAR => {
@@ -441,9 +510,13 @@ impl Server {
     ) -> Result<(), (i64, String)> {
         let (cancel, cancel_rx) = watch::channel(false);
         let (reply, reply_rx) = oneshot::channel();
-        if self.commands.send(make(cancel_rx, reply)).await.is_err() {
-            return Err((code::FAILED, "the engine stopped".into()));
-        }
+        let slot = self
+            .commands
+            .reserve()
+            .await
+            .map_err(|_| (code::FAILED, "the engine stopped".to_string()))?;
+        *self.active_cancel.lock().unwrap() = Some(cancel.clone());
+        slot.send(make(cancel_rx, reply));
         self.busy = Some(cancel);
         self.command = Some((id.unwrap_or(Value::Null), reply_rx));
         Ok(())
@@ -459,15 +532,60 @@ impl Server {
             text: p.text,
             cancel: cancel_rx,
         };
-        if self.commands.send(cmd).await.is_err() {
-            return Err((code::FAILED, "the engine stopped".into()));
-        }
+        let slot = self
+            .commands
+            .reserve()
+            .await
+            .map_err(|_| (code::FAILED, "the engine stopped".to_string()))?;
+        *self.active_cancel.lock().unwrap() = Some(cancel.clone());
+        slot.send(cmd);
         self.busy = Some(cancel);
         Ok(json!({}))
     }
 
+    async fn queue_add(&mut self, params: Value) -> Result<Value, (i64, String)> {
+        let p: QueueAddParams = parse(params)?;
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.add(p.kind, p.text).map_err(queue_err)?;
+        }
+        self.send_queue();
+        // The agent may have finished while TurnEnd is still in the event channel.
+        // Check the agent's sender rather than the UI's lagging busy indicator.
+        if self.active_cancel.lock().unwrap().is_none() && self.command.is_none() {
+            self.commands
+                .send(Command::DrainQueue)
+                .await
+                .map_err(|_| (code::FAILED, "the engine stopped".to_string()))?;
+        }
+        Ok(json!({}))
+    }
+
+    fn queue_edit(&self, params: Value) -> Result<Value, (i64, String)> {
+        let p: QueueEditParams = parse(params)?;
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.edit(p.id, p.text).map_err(queue_err)?;
+        }
+        self.send_queue();
+        Ok(json!({}))
+    }
+
+    fn queue_remove(&self, params: Value) -> Result<Value, (i64, String)> {
+        let p: QueueRemoveParams = parse(params)?;
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.remove(p.id).map_err(queue_err)?;
+        }
+        self.send_queue();
+        Ok(json!({}))
+    }
+
     fn is_busy(&self) -> bool {
-        self.busy.is_some() || self.command.is_some()
+        self.busy.is_some()
+            || self.command.is_some()
+            || self.turn_running
+            || self.active_cancel.lock().unwrap().is_some()
     }
 
     fn reply_if_ready(&mut self) {
@@ -514,6 +632,7 @@ impl Server {
         // A turn that follows keeps us busy until its turn_end.
         if !matches!(reply, Ok(RunReply { turn: true, .. })) {
             self.busy = None;
+            *self.active_cancel.lock().unwrap() = None;
         }
         if id.is_null() {
             return;
@@ -601,6 +720,14 @@ fn engine_command(m: &str, params: Value) -> (&str, Value) {
 
 fn busy() -> (i64, String) {
     (code::FAILED, "a turn or command is already running".into())
+}
+
+fn queue_err(err: QueueError) -> (i64, String) {
+    let c = match err {
+        QueueError::EmptyText => code::INVALID_PARAMS,
+        QueueError::NotFound(_) => code::FAILED,
+    };
+    (c, err.to_string())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, (i64, String)> {

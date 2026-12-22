@@ -111,13 +111,15 @@ What runes reports while it works, and what it accepts. All of it is built.
 | `turn_end` | no | outcome, elapsed_ms | always last in a turn; outcome is `done`, `cancelled`, `step_limit`, or `failed` |
 
 Every event also carries a `ts` timestamp. Commands: `prompt`, `command` (runs an extension's
-`/command`), `cancel`, `clear`, `compact`, `quit`. Inside runes the engine still uses Rust enums
+`/command`), `cancel`, `clear`, `compact`, `quit`, `queue/add`, `queue/edit`, `queue/remove`.
+[Background sessions](docs/0.8-BACKGROUND.md) report pending messages via `queue/changed`.
+Inside runes the engine still uses Rust enums
 (`runes/src/agent/protocol.rs`); `runes/src/ui/` translates them to the wire.
 
 ### UI requests (0.2–0.3, not events)
 
 An extension asks runes, and runes forwards the request to the UI. Every UI implements all three,
-which is what lets one UI replace another.
+which is what lets one UI replace another. Question timeouts pause while detached.
 
 | Request | Waits for an answer? | UI shows | Answer |
 |---|---|---|---|
@@ -150,10 +152,8 @@ or UI commands. A provider failure ends the request; it never switches billing t
 
 ### Gap between built and designed
 
-- `snapshot.running` is always `null` in 0.3: the one UI connects before any turn can start. The
-  tracking behind it is built and tested, ready for 0.8 and 0.9.
-- The socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: the UI starts before the session
-  exists, and the file is removed as soon as the UI connects.
+- The UI socket is `~/.runes/run/<pid>.sock`, not `<session-id>.sock`: it stays available
+  across UI disconnects and session switches. Only one UI can attach at a time.
 - MCP servers are not built; `mcp_servers` in the config is ignored.
 - Where a build chose something its design left open, see "Implementation notes" in
   [docs/0.2-EXTENSION_DESIGN.md](docs/0.2-EXTENSION_DESIGN.md) and [docs/0.3-UI_DESIGN.md](docs/0.3-UI_DESIGN.md).
@@ -181,13 +181,13 @@ or UI commands. A provider failure ends the request; it never switches billing t
             with live ChatGPT and OpenRouter accounts before release.
 - [x] **0.7** — session management: `--list`, searchable `/sessions` picker, `/new`,
       `/name` and confirmed `/delete`
-- [ ] **0.8** — background mode and message queue
-      - [ ] Keep the engine running after the last UI closes. List running sessions, reattach a UI,
-            and shut down idle sessions.
-      - [ ] Keep pending messages in the engine per session so disconnecting a UI doesn't lose them.
-      - [ ] Deliver steering messages at the next safe point during the current turn. Send follow-ups
-            automatically after the turn finishes.
-      - [ ] Let users view, edit and remove pending messages in the TUI.
+- [x] **0.8** — [background mode and message queue](docs/0.8-BACKGROUND.md)
+      - [x] Keep the engine running after the last UI closes. List running sessions, reattach a UI,
+            and shut down idle sessions manually.
+      - [x] Keep pending messages in the engine per session so disconnecting a UI doesn't lose them.
+      - [x] Deliver steering messages at the next safe point during the current turn. Send follow-ups
+            automatically after the turn finishes successfully.
+      - [x] Let users view, edit and remove pending messages in the TUI.
 - [ ] **0.9** — multiple clients: several UIs on one session (first answer to a `ui/*` request
       wins; the engine stays up while any UI is connected)
 - [ ] **1.0** — consistent naming and stable contracts. Use the same name for the same concept

@@ -21,6 +21,11 @@ pub mod method {
     pub const CLEAR: &str = "clear";
     pub const COMPACT: &str = "compact";
     pub const QUIT: &str = "quit";
+    pub const QUEUE_ADD: &str = "queue/add";
+    pub const QUEUE_EDIT: &str = "queue/edit";
+    pub const QUEUE_REMOVE: &str = "queue/remove";
+    /// runes → UI notification carrying `QueueChangedParams`.
+    pub const QUEUE_CHANGED: &str = "queue/changed";
     pub const CONFIRM: &str = "ui/confirm";
     pub const SELECT: &str = "ui/select";
     pub const NOTIFY: &str = "ui/notify";
@@ -219,6 +224,42 @@ pub struct PromptParams {
     pub text: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueKind {
+    Steer,
+    FollowUp,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct QueuedMessage {
+    pub id: u64,
+    pub kind: QueueKind,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct QueueAddParams {
+    pub kind: QueueKind,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct QueueEditParams {
+    pub id: u64,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct QueueRemoveParams {
+    pub id: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct QueueChangedParams {
+    pub messages: Vec<QueuedMessage>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct CommandParams {
     pub name: String,
@@ -393,6 +434,60 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CommandResult::default()).unwrap(),
             json!({})
+        );
+    }
+
+    #[test]
+    fn queue_messages_match_the_documented_shape() {
+        let add = QueueAddParams {
+            kind: QueueKind::Steer,
+            text: "focus on tests".into(),
+        };
+        let v = serde_json::to_value(&add).unwrap();
+        assert_eq!(v, json!({"kind": "steer", "text": "focus on tests"}));
+        assert_eq!(serde_json::from_value::<QueueAddParams>(v).unwrap(), add);
+
+        let edit = QueueEditParams {
+            id: 2,
+            text: "updated".into(),
+        };
+        let v = serde_json::to_value(&edit).unwrap();
+        assert_eq!(v, json!({"id": 2, "text": "updated"}));
+        assert_eq!(serde_json::from_value::<QueueEditParams>(v).unwrap(), edit);
+
+        let remove = QueueRemoveParams { id: 3 };
+        let v = serde_json::to_value(&remove).unwrap();
+        assert_eq!(v, json!({"id": 3}));
+        assert_eq!(
+            serde_json::from_value::<QueueRemoveParams>(v).unwrap(),
+            remove
+        );
+
+        let changed = QueueChangedParams {
+            messages: vec![
+                QueuedMessage {
+                    id: 1,
+                    kind: QueueKind::Steer,
+                    text: "now".into(),
+                },
+                QueuedMessage {
+                    id: 2,
+                    kind: QueueKind::FollowUp,
+                    text: "later".into(),
+                },
+            ],
+        };
+        let v = serde_json::to_value(&changed).unwrap();
+        assert_eq!(
+            v,
+            json!({"messages": [
+                {"id": 1, "kind": "steer", "text": "now"},
+                {"id": 2, "kind": "follow_up", "text": "later"}
+            ]})
+        );
+        assert_eq!(
+            serde_json::from_value::<QueueChangedParams>(v).unwrap(),
+            changed
         );
     }
 }

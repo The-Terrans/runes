@@ -91,6 +91,10 @@ pub struct Ready {
 }
 
 impl Ready {
+    pub fn session_id(&self) -> &str {
+        &self.session.id
+    }
+
     pub fn start(self) -> ui::Engine {
         let Self {
             setup,
@@ -153,6 +157,8 @@ impl Ready {
             });
         }
         let transcript = agent.transcript();
+        let pending = agent.pending();
+        let active_cancel = agent.active_cancel();
         let task = tokio::spawn(agent::run(agent, command_rx));
         ui::Engine {
             task,
@@ -160,6 +166,8 @@ impl Ready {
             commands,
             events,
             transcript,
+            pending,
+            active_cancel,
             session_id,
             session_path,
             model,

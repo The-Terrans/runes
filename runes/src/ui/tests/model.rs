@@ -242,6 +242,8 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
     let thinking = agent.thinking();
     let context = agent.context_info();
     let transcript = agent.transcript();
+    let pending = agent.pending();
+    let active_cancel = agent.active_cancel();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));
 
     let agent_handle = engine_task.abort_handle();
@@ -251,6 +253,8 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
         commands: command_tx,
         events: event_rx,
         transcript,
+        pending,
+        active_cancel,
         session_id: engine_info.0,
         session_path: engine_info.1,
         model: String::new(),

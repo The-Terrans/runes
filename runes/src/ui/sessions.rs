@@ -105,6 +105,9 @@ impl Server {
             if id == self.session_id {
                 bail!("This session is already active.");
             }
+            if daemon::is_session_running(&dir.join("run"), &id).await {
+                bail!("Session {id} is already running in another engine.");
+            }
             let sessions = dir.join("sessions");
             let path = spawn_blocking(move || session::exact(&sessions, &id)).await??;
             // Old flat logs may not have recorded a working directory.

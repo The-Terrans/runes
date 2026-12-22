@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+#[path = "cli/lifecycle.rs"]
+mod lifecycle;
 #[path = "cli/providers.rs"]
 mod providers;
 
@@ -54,6 +56,20 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        let run_dir = self.0.join(".runes/run");
+        if let Ok(entries) = std::fs::read_dir(&run_dir) {
+            // Talk only to this test's engines. A stale socket name is not proof of PID ownership.
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "ctl") {
+                    if let Ok(mut socket) = std::os::unix::net::UnixStream::connect(path) {
+                        let _ = socket.set_read_timeout(Some(Duration::from_secs(3)));
+                        let _ = socket.write_all(b"{\"op\":\"stop\"}\n");
+                        let _ = BufReader::new(socket).read_line(&mut String::new());
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -196,7 +212,10 @@ fn explicit_model_without_key_still_fails_before_the_ui_starts() {
 fn broken_providers_still_fail_even_without_a_model() {
     let home = Home::new("bad-providers-no-model");
     home.config(json!({"providers": {"x": {"base_url": "http://x"}}}));
-    let out = finish(home.runes(&["--rpc"]).spawn().unwrap(), Duration::from_secs(5));
+    let out = finish(
+        home.runes(&["--rpc"]).spawn().unwrap(),
+        Duration::from_secs(5),
+    );
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains(r#"needs "kind": "openai""#), "{err}");
@@ -221,7 +240,10 @@ fn starting_without_a_model_opens_the_ui_and_notifies_there() {
     assert_eq!(line()["params"]["type"], "snapshot");
     let notice = line();
     assert_eq!(notice["params"]["type"], "notice");
-    assert!(notice["params"]["text"].as_str().unwrap().contains("/model"));
+    assert!(notice["params"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("/model"));
 
     let mut stdin = child.stdin.take().unwrap();
     writeln!(
@@ -291,7 +313,7 @@ fn rpc_mode_speaks_the_protocol_on_stdio() {
     );
 }
 
-/// A UI that connects to `RUNES_SOCKET`, checks hello, and quits.
+/// A UI that connects to `RUNES_SOCKET`, checks hello and durable socket, and quits (detaches).
 const FAKE_UI: &str = r#"
 import json, os, socket, sys
 path = os.environ["RUNES_SOCKET"]
@@ -300,7 +322,7 @@ s.connect(path)
 f = s.makefile("rw")
 hello = json.loads(f.readline())
 assert hello["params"]["type"] == "hello", hello
-assert not os.path.exists(path), "socket file should be gone once connected"
+assert os.path.exists(path), "durable socket should remain after connecting"
 f.write(json.dumps({"jsonrpc": "2.0", "id": 7, "method": "quit"}) + "\n")
 f.flush()
 for line in f:
@@ -317,7 +339,7 @@ fn script(home: &Home, name: &str, body: &str) -> String {
 }
 
 #[test]
-fn it_starts_the_ui_and_ends_when_the_ui_quits() {
+fn it_starts_the_ui_and_detaches_when_the_ui_quits() {
     let home = Home::new("launch");
     let ui = format!("python3 {}", script(&home, "ui.py", FAKE_UI));
     let out = finish(
@@ -330,11 +352,38 @@ fn it_starts_the_ui_and_ends_when_the_ui_quits() {
         "{stdout} {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // The UI had the terminal first. Don't advertise a log that no longer exists.
     assert!(stdout.contains("ui got quit reply"), "{stdout}");
-    assert_eq!(
-        stdout.lines().last(),
-        Some("session closed · empty log removed")
+    let last = stdout.lines().last().unwrap_or("");
+    assert!(last.starts_with("detached from session "), "{stdout}");
+    let session_id = last
+        .strip_prefix("detached from session ")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+
+    let running = finish(
+        home.runes(&["--running"]).spawn().unwrap(),
+        Duration::from_secs(5),
+    );
+    assert!(running.status.success());
+    let running_out = String::from_utf8_lossy(&running.stdout);
+    assert!(running_out.contains(session_id), "{running_out}");
+    assert!(running_out.contains("detached"), "{running_out}");
+
+    let stopped = finish(
+        home.runes(&["--stop", session_id]).spawn().unwrap(),
+        Duration::from_secs(5),
+    );
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&stopped.stdout).contains("empty log removed"),
+        "{}",
+        String::from_utf8_lossy(&stopped.stdout)
     );
     assert_eq!(
         std::fs::read_dir(home.0.join(".runes/run"))

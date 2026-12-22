@@ -82,6 +82,9 @@ as `openai`'s `base_url` or as a provider of its own
 | `-r, --resume <id>` | resume a session by its id or any unique part of it (e.g. `a7f3c1`) |
 | `-c, --continue` | resume the newest session started in this directory |
 | `--list` | list sessions across projects by last activity, without starting a UI or model |
+| `--running` | list live engines, including detached sessions |
+| `--attach <id>` | reconnect a UI to a running session |
+| `--stop <id>` | shut down an idle engine |
 | `-C, --cwd <path>` | working directory for tools |
 | `--ui <command>` | start this UI instead of the configured one |
 | `--rpc` | no UI: speak the UI protocol on stdin/stdout, for editors and scripts |
@@ -89,6 +92,20 @@ as `openai`'s `base_url` or as a provider of its own
 
 In runes-tui: `/help`, `/tools`, `/info`, `/clear`, `/compact [focus]`,
 `/login [provider]`, `/model [provider/model]`, `/quit` (sent to runes), plus any `/commands` extensions add (`/help` lists them).
+
+### Leave a session running
+
+Closing the terminal or using `/quit` detaches the UI. The engine keeps working and stays alive
+when idle. Run `runes --running` to find its ID, then `runes --attach <id>` to reconnect.
+Only one UI can be attached at a time. When you're finished, detach and run `runes --stop <id>`.
+Use `--resume` for saved history after shutdown, not to reconnect to live work. `--rpc` stays
+in the foreground and stops on quit or EOF.
+
+During a turn, **Enter** steers at the next safe point. **Alt+Enter** queues a separate turn
+that starts automatically. Open `/queue` or press **Ctrl+Q** to see pending messages. Select
+one with **↑/↓**, press **Enter** to edit or **d** to remove it. Pending messages live in the
+engine, not in saved history. If an extension asks a question, its timer pauses while detached and
+the next UI receives the pending question. See the [0.8 UI protocol](docs/0.8-BACKGROUND.md).
 
 ### Manage sessions
 
@@ -104,7 +121,7 @@ without switching. The picker restores the saved project directory, model and co
   and `--list` show `[prompt]` with the first prompt, or `No prompt yet` if there isn't one.
 - `/new` starts a separate log in the current project using the configured model defaults.
   Unlike `/clear`, it leaves the old conversation available to resume.
-- Quitting or switching removes the session you're leaving only if it is unnamed and has no
+- Stopping or switching removes the session you're leaving only if it is unnamed and has no
   messages. Selecting a model alone doesn't keep it. `/clear` never erases earlier history.
 - `/delete` opens a deletion picker. You can also press **Delete** in `/sessions`. Only **y**
   permanently removes the selected log; **n** or **Esc** cancels. Open sessions are protected.
@@ -273,13 +290,14 @@ Without a known window there is no automatic compaction, and runes says so once.
 
 | Key | Does |
 |---|---|
-| `Enter` | send |
-| `Alt+Enter` or `Ctrl+J` | new line |
+| `Enter` | send when idle; steer during a turn |
+| `Alt+Enter` | queue a follow-up during a turn; new line when idle |
+| `Ctrl+J` | new line |
 | `Esc` | stop the running turn |
 | `↑` / `↓` | move between lines, then earlier prompts |
 | `PgUp` / `PgDn` | scroll the conversation |
-| `Ctrl+C` | stop the turn, else clear the input, else quit |
-| `Ctrl+D` | quit (empty input) |
+| `Ctrl+C` | stop the turn, else clear the input, else detach |
+| `Ctrl+D` | detach (empty input) |
 
 ## What works
 
@@ -354,7 +372,4 @@ to the one UI over the socket, and to extensions, each from its own queue.
 
 ## Next
 
-1. **0.8 — Background mode and message queue:** keep a session running and reattach a UI later.
-   Queue messages in the engine to steer the current turn or follow up after it finishes.
-   View, edit or remove pending messages in the TUI.
-2. **0.9 — Multiple clients:** connect several UIs to one session.
+**0.9 — Multiple clients:** connect several UIs to one session.
