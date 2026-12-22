@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::Info;
+use super::{Info, Thinking, ThinkingLevel};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -36,11 +36,51 @@ fn find(body: &Value, model: &str) -> Result<Info, ()> {
         return Ok(Info::default());
     };
     let positive = |v: &Value| v.as_u64().filter(|&n| n > 0);
+    let (thinking, thinking_levels) = parse_reasoning(entry);
     Ok(Info {
         context_tokens: positive(&entry["context_length"]),
         output_tokens: positive(&entry["top_provider"]["max_completion_tokens"]),
-        thinking: None,
+        thinking,
+        thinking_levels,
     })
+}
+
+fn parse_reasoning(entry: &Value) -> (Option<Thinking>, Option<Vec<ThinkingLevel>>) {
+    if let Some(r) = entry["reasoning"].as_object() {
+        let mandatory = r.get("mandatory").and_then(Value::as_bool).unwrap_or(false);
+        let levels = if let Some(efforts) = r.get("supported_efforts").and_then(Value::as_array) {
+            let mut out = Vec::new();
+            for item in efforts {
+                if let Some(level) = item.as_str().and_then(ThinkingLevel::parse) {
+                    if level == ThinkingLevel::Default
+                        || (mandatory && level == ThinkingLevel::Off)
+                    {
+                        continue;
+                    }
+                    if !out.contains(&level) {
+                        out.push(level);
+                    }
+                }
+            }
+            out
+        } else if mandatory {
+            Vec::new()
+        } else {
+            vec![ThinkingLevel::Off]
+        };
+        return (Some(Thinking::Default), Some(levels));
+    }
+    let thinking = entry["supported_parameters"].as_array().map(|params| {
+        if params
+            .iter()
+            .any(|v| v == "reasoning" || v == "include_reasoning" || v == "reasoning_effort")
+        {
+            Thinking::Default
+        } else {
+            Thinking::None
+        }
+    });
+    (thinking, None)
 }
 
 #[cfg(test)]
@@ -63,6 +103,31 @@ mod tests {
 
         let openai = json!({"data": [{"id": "gpt-4o-mini", "created": 1, "owned_by": "openai"}]});
         assert_eq!(find(&openai, "gpt-4o-mini"), Ok(Info::default()));
+
+        // OpenRouter's `reasoning` object reports exact supported efforts and mandatory flag.
+        let deepseek = json!({"data": [
+            {"id": "deepseek/deepseek-v4.1-flash",
+             "reasoning": {"mandatory": false, "supported_efforts": ["max", "high", "low", "none"]}},
+            {"id": "deepseek/deepseek-r1-0528",
+             "reasoning": {"mandatory": true}},
+            {"id": "deepseek/deepseek-chat",
+             "supported_parameters": ["tools"]}
+        ]});
+        let flash = find(&deepseek, "deepseek/deepseek-v4.1-flash").unwrap();
+        assert_eq!(
+            crate::models::supported_levels(&flash),
+            vec![
+                ThinkingLevel::Default,
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::High,
+                ThinkingLevel::Max,
+            ]
+        );
+        let r1 = find(&deepseek, "deepseek/deepseek-r1-0528").unwrap();
+        assert_eq!(crate::models::supported_levels(&r1), vec![ThinkingLevel::Default]);
+        let chat = find(&deepseek, "deepseek/deepseek-chat").unwrap();
+        assert_eq!(chat.thinking, Some(Thinking::None));
     }
 
     #[test]

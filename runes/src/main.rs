@@ -195,8 +195,35 @@ async fn main() -> Result<()> {
             tokio::spawn(async move { models.get().await });
         }
     }
+    let startup_models = cfg.as_ref().map(|c| c.models.clone());
     let mut agent = agent::Agent::new(cfg, msgs, cwd.clone(), session, host.clone());
     agent.enable_compaction(compaction);
+    let thinking = agent.thinking();
+    let thinking_levels = runes_protocol::provider::ThinkingLevel::STANDARD.to_vec();
+    let context = agent.context_info();
+    if let Some(models) = startup_models {
+        let host = host.clone();
+        let used = context.used_tokens;
+        let known_window = context.window_tokens.is_some();
+        tokio::spawn(async move {
+            let info = models.get().await;
+            if info.thinking.is_some() || info.thinking_levels.is_some() {
+                host.emit(agent::Event::ThinkingOptions {
+                    levels: models::supported_levels(&info),
+                });
+            }
+            if !known_window {
+                if let Some(window_tokens) = info.context_tokens {
+                    host.emit(agent::Event::ContextUpdated {
+                        context: runes_protocol::ui::ContextInfo {
+                            used_tokens: used,
+                            window_tokens: Some(window_tokens),
+                        },
+                    });
+                }
+            }
+        });
+    }
     let transcript = agent.transcript();
     let agent_task = tokio::spawn(agent::run(agent, command_rx));
 
@@ -208,6 +235,9 @@ async fn main() -> Result<()> {
         session_id: session_id.clone(),
         session_path: session_path.clone(),
         model,
+        thinking,
+        thinking_levels,
+        context,
         cwd,
         log: runes_dir.join("logs").join("runes.log"),
     };

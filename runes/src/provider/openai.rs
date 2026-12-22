@@ -9,8 +9,9 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{clip, each_data, Function, Msg, Reply, Role, ToolCall, ToolDef, Usage};
+use super::{clip, each_data, Function, Msg, Reply, Role, ThinkingLevel, ToolCall, ToolDef, Usage};
 use crate::config::{Config, OPENAI_URL};
+use crate::models::Thinking;
 
 /// One message in the request. Only the fields this API knows: runes' own (`provider`,
 /// `model`, `extra`) are never sent.
@@ -58,6 +59,7 @@ pub async fn stream_chat(
     cfg: &Config,
     msgs: &[Msg],
     tools: &[ToolDef],
+    thinking: ThinkingLevel,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Reply> {
     let client = reqwest::Client::builder()
@@ -71,6 +73,11 @@ pub async fn stream_chat(
     });
     if !tools.is_empty() {
         body["tools"] = serde_json::to_value(tools)?;
+    }
+    if !matches!(thinking, ThinkingLevel::Default | ThinkingLevel::Off)
+        && cfg.models.get().await.thinking != Some(Thinking::None)
+    {
+        body["reasoning_effort"] = json!(thinking.as_str());
     }
     // OpenAI caches on its own; `"cache": "long"` only asks it to keep the cache longer.
     // Other OpenAI-compatible servers may reject the field.

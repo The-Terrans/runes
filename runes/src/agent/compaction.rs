@@ -25,6 +25,7 @@ impl Agent {
     pub fn enable_compaction(&mut self, settings: Settings) {
         self.compaction_enabled = true;
         if let Some(cfg) = &self.cfg {
+            self.window_tokens = settings.context_tokens.or(self.window_tokens);
             self.compaction
                 .start(settings, cfg, self.session.history());
         }
@@ -127,7 +128,7 @@ impl Agent {
         let reply = tokio::select! {
             biased;
             _ = cancelled(cancel) => return Err(Stop::Cancelled),
-            r = provider::stream_chat(&self.host, cfg, &request, &[], &mut quiet) => r,
+            r = provider::stream_chat(&self.host, cfg, &request, &[], provider::ThinkingLevel::Default, &mut quiet) => r,
         };
         let summary = reply.map_err(Stop::Failed)?.text;
         if summary.trim().is_empty() {
@@ -150,6 +151,7 @@ impl Agent {
         if let Err(e) = self.session.append_compaction(&summary, kept, before).await {
             self.emit(Event::Notice(format!("session write failed: {e:#}")));
         }
+        self.emit_context();
         Ok(Some(Compacted { summarised, kept }))
     }
 
@@ -163,5 +165,13 @@ impl Agent {
         self.compaction.on_reply(usage, &mut |t| {
             host.emit(Event::Notice(t));
         });
+        if self.window_tokens.is_none() {
+            if let Some(w) = self.compaction.current_window() {
+                self.window_tokens = Some(w);
+            } else if let Some(cfg) = &self.cfg {
+                self.window_tokens = cfg.models.get().await.context_tokens;
+            }
+        }
+        self.emit_context();
     }
 }

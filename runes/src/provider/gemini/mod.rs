@@ -9,8 +9,9 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-use super::{clip, each_data, Msg, Reply, ToolDef};
+use super::{clip, each_data, Msg, Reply, ThinkingLevel, ToolDef};
 use crate::config::Config;
+use crate::models::Thinking;
 
 pub fn auth(req: reqwest::RequestBuilder, api_key: &str) -> reqwest::RequestBuilder {
     req.header("x-goog-api-key", api_key)
@@ -20,8 +21,16 @@ pub async fn stream_chat(
     cfg: &Config,
     msgs: &[Msg],
     tools: &[ToolDef],
+    thinking: ThinkingLevel,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Reply> {
+    let level = if thinking == ThinkingLevel::Default
+        || cfg.models.get().await.thinking == Some(Thinking::None)
+    {
+        ThinkingLevel::Default
+    } else {
+        thinking
+    };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
         .build()?;
@@ -31,7 +40,7 @@ pub async fn stream_chat(
         cfg.model
     );
     let resp = auth(client.post(&url), &cfg.api_key)
-        .json(&request(msgs, tools))
+        .json(&request(msgs, tools, level))
         .send()
         .await
         .with_context(|| format!("POST {url}"))?;
@@ -51,13 +60,25 @@ pub async fn stream_chat(
     Ok(reply)
 }
 
-fn request(msgs: &[Msg], tools: &[ToolDef]) -> Value {
+fn request(msgs: &[Msg], tools: &[ToolDef], thinking: ThinkingLevel) -> Value {
     let mut body = json!({"contents": wire::contents(msgs)});
     if let Some(system) = wire::system(msgs) {
         body["systemInstruction"] = system;
     }
     if !tools.is_empty() {
         body["tools"] = wire::tools(tools);
+    }
+    let budget = match thinking {
+        ThinkingLevel::Default => None,
+        ThinkingLevel::Off => Some(0u64),
+        ThinkingLevel::Minimal => Some(1_024),
+        ThinkingLevel::Low => Some(2_048),
+        ThinkingLevel::Medium => Some(8_192),
+        ThinkingLevel::High => Some(24_576),
+        ThinkingLevel::Xhigh | ThinkingLevel::Max => Some(32_768),
+    };
+    if let Some(budget) = budget {
+        body["generationConfig"] = json!({"thinkingConfig": {"thinkingBudget": budget}});
     }
     body
 }
@@ -68,7 +89,7 @@ mod tests {
 
     #[test]
     fn the_request_has_no_thinking_or_output_settings() {
-        let body = request(&[Msg::system("sys"), Msg::user("hi")], &[]);
+        let body = request(&[Msg::system("sys"), Msg::user("hi")], &[], ThinkingLevel::Default);
         assert_eq!(
             body,
             json!({

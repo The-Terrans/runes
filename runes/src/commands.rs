@@ -4,6 +4,7 @@
 /// `/model`, `/quit` and its aliases) and the commands runes-tui handles itself.
 pub const BUILTIN: &[&str] = &[
     "quit", "q", "exit", "help", "tools", "session", "clear", "compact", "login", "model",
+    "thinking",
 ];
 
 /// runes' own `/commands`, listed first in `hello`: `(name, args hint, description)`.
@@ -21,6 +22,11 @@ pub const ENGINE: &[(&str, &str, &str)] = &[
         "Sign in through a provider extension",
     ),
     ("model", "[provider/model]", "Switch the active model"),
+    (
+        "thinking",
+        "[level]",
+        "Set thinking level (default, off, low, medium, high)",
+    ),
     ("quit", "", "Stop the turn, write the log, and exit"),
 ];
 

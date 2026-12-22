@@ -171,6 +171,12 @@ impl Session {
             .await
     }
 
+    /// Record a mid-session thinking level change so `--resume` restores it.
+    pub async fn append_thinking(&mut self, thinking: crate::provider::ThinkingLevel) -> Result<()> {
+        self.write(&json!({"type": "thinking", "thinking": thinking, "ts": now_ms()}))
+            .await
+    }
+
     /// Remove deleted sections, then replay the changed suffix in its new order.
     pub async fn append_sections(
         &mut self,

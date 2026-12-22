@@ -9,6 +9,7 @@ mod model;
 mod outbox;
 #[cfg(test)]
 mod tests;
+mod thinking;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -17,10 +18,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use runes_protocol::provider::ThinkingLevel;
 use runes_protocol::rpc::{self, code, Message};
 use runes_protocol::ui::{
     self as wire, method, CommandParams, CommandResult, CompactParams, ConfirmParams, ConfirmReply,
-    Hello, NotifyParams, PromptParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
+    ContextInfo, Hello, NotifyParams, PromptParams, SelectParams, SelectReply, Snapshot, PROTOCOL,
 };
 use runes_protocol::Msg;
 use serde_json::{json, Value};
@@ -47,6 +49,9 @@ pub struct Engine {
     pub session_id: String,
     pub session_path: PathBuf,
     pub model: String,
+    pub thinking: ThinkingLevel,
+    pub thinking_levels: Vec<ThinkingLevel>,
+    pub context: ContextInfo,
     pub cwd: PathBuf,
     /// Where bad input from the UI is logged.
     pub log: PathBuf,
@@ -87,6 +92,9 @@ where
         session_id: engine.session_id.clone(),
         session_path: engine.session_path.to_string_lossy().into(),
         model: engine.model.clone(),
+        thinking: engine.thinking,
+        thinking_levels: engine.thinking_levels.clone(),
+        context: engine.context,
         cwd: engine.cwd.to_string_lossy().into(),
         protocol: PROTOCOL,
         commands: command_list(&engine.host),
@@ -204,6 +212,9 @@ impl Server {
             Event::Notice(text) => wire::Event::Notice { text },
             Event::Error(text) => wire::Event::Error { text },
             Event::ModelChanged { model } => wire::Event::ModelChanged { model },
+            Event::ThinkingChanged { thinking } => wire::Event::ThinkingChanged { thinking },
+            Event::ThinkingOptions { levels } => wire::Event::ThinkingOptions { levels },
+            Event::ContextUpdated { context } => wire::Event::ContextUpdated { context },
             Event::TurnEnd { elapsed, outcome } => {
                 self.busy = None;
                 wire::Event::TurnEnd {
@@ -284,6 +295,12 @@ impl Server {
                 }
                 (false, Ok(p)) if p.name == "model" => {
                     match self.start_model(id.clone(), &p.args).await {
+                        Ok(()) => return Flow::Go,
+                        Err(e) => Err(e),
+                    }
+                }
+                (false, Ok(p)) if p.name == "thinking" => {
+                    match self.start_thinking(id.clone(), &p.args).await {
                         Ok(()) => return Flow::Go,
                         Err(e) => Err(e),
                     }

@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use runes_protocol::provider::ThinkingLevel;
+use runes_protocol::ui::ContextInfo;
 use tokio::sync::{oneshot, watch};
 
 /// What the agent reports while it works.
@@ -28,6 +30,18 @@ pub enum Event {
     /// The active `provider/model` changed during the session. UI-only, not sent to extensions.
     ModelChanged {
         model: String,
+    },
+    /// The active thinking level changed during the session. UI-only.
+    ThinkingChanged {
+        thinking: ThinkingLevel,
+    },
+    /// Supported thinking levels for the active model updated. UI-only.
+    ThinkingOptions {
+        levels: Vec<ThinkingLevel>,
+    },
+    /// Current context token usage and/or active model window changed. UI-only.
+    ContextUpdated {
+        context: ContextInfo,
     },
     /// Sent exactly once per turn, after every other event for that turn.
     TurnEnd {
@@ -121,6 +135,15 @@ pub enum Command {
     SwitchModel {
         cfg: crate::config::Config,
         compaction: crate::compact::Settings,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    },
+    /// Query thinking levels supported by the active model (from its cached/live API info).
+    ThinkingOptions {
+        reply: oneshot::Sender<Result<Vec<ThinkingLevel>, String>>,
+    },
+    /// Set the active thinking level for subsequent turns.
+    SetThinking {
+        level: ThinkingLevel,
         reply: oneshot::Sender<Result<RunReply, String>>,
     },
     /// Summarise the older conversation now (`/compact`). `reply` gets `Ok` with no text

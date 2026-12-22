@@ -11,7 +11,24 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use runes_protocol::provider::{Info, Thinking};
+pub use runes_protocol::provider::{Info, Thinking, ThinkingLevel};
+
+/// Thinking levels offered for a model given what its models API reported.
+pub fn supported_levels(info: &Info) -> Vec<ThinkingLevel> {
+    if info.thinking == Some(Thinking::None) {
+        return vec![ThinkingLevel::Default];
+    }
+    if let Some(levels) = &info.thinking_levels {
+        let mut out = vec![ThinkingLevel::Default];
+        for level in ThinkingLevel::ALL {
+            if level != ThinkingLevel::Default && levels.contains(&level) {
+                out.push(level);
+            }
+        }
+        return out;
+    }
+    ThinkingLevel::STANDARD.to_vec()
+}
 use tokio::sync::OnceCell;
 
 use crate::config::Kind;

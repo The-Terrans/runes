@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{anyhow, ensure, Context, Result};
-use runes_protocol::provider::{Completion, Registration, Request, Text};
+use runes_protocol::provider::{Completion, Registration, Request, Text, ThinkingLevel};
 use serde_json::Value;
 
 use super::{Ext, Fail, Host};
@@ -88,6 +88,7 @@ impl Host {
         model: &str,
         messages: &[Msg],
         tools: &[ToolDef],
+        thinking: ThinkingLevel,
         on_text: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Reply> {
         let (ext, registration) = self
@@ -100,6 +101,7 @@ impl Host {
             model: model.into(),
             messages,
             tools,
+            thinking: (thinking != ThinkingLevel::Default).then_some(thinking),
         })?;
         let mut text = String::new();
         let result = ext

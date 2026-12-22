@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::provider::ThinkingLevel;
 use crate::Msg;
 
 /// Protocol version, sent in `hello`.
@@ -67,10 +68,32 @@ pub enum Event {
     ModelChanged {
         model: String,
     },
+    /// The active thinking level changed during the session.
+    ThinkingChanged {
+        thinking: ThinkingLevel,
+    },
+    /// Supported thinking levels for the active model updated (after model lookup or switch).
+    ThinkingOptions {
+        levels: Vec<ThinkingLevel>,
+    },
+    /// Current context token usage and/or active model window changed.
+    ContextUpdated {
+        #[serde(flatten)]
+        context: ContextInfo,
+    },
     TurnEnd {
         outcome: Outcome,
         elapsed_ms: u64,
     },
+}
+
+/// Snapshot of the active conversation's context usage and window.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContextInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_tokens: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -78,6 +101,12 @@ pub struct Hello {
     pub session_id: String,
     pub session_path: String,
     pub model: String,
+    #[serde(default)]
+    pub thinking: ThinkingLevel,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<ThinkingLevel>,
+    #[serde(default)]
+    pub context: ContextInfo,
     pub cwd: String,
     pub protocol: u32,
     /// Every `/command` a UI can send with `command`: runes' own first (`from: "runes"`),
@@ -275,6 +304,12 @@ mod tests {
                 session_id: "1".into(),
                 session_path: "/s/1.jsonl".into(),
                 model: "m".into(),
+                thinking: ThinkingLevel::High,
+                thinking_levels: vec![ThinkingLevel::Default, ThinkingLevel::Low, ThinkingLevel::High],
+                context: ContextInfo {
+                    used_tokens: Some(1_000),
+                    window_tokens: Some(128_000),
+                },
                 cwd: "/w".into(),
                 protocol: PROTOCOL,
                 commands: vec![CommandInfo {

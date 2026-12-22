@@ -46,6 +46,7 @@ fn parse(body: &Value) -> Result<Info, ()> {
                 Thinking::None
             }
         }),
+        thinking_levels: None,
     })
 }
 
@@ -65,6 +66,7 @@ mod tests {
                 context_tokens: Some(1_048_576),
                 output_tokens: Some(65_536),
                 thinking: Some(Thinking::Default),
+                thinking_levels: None,
             })
         );
         let old = json!({"name": "models/gemini-1.5-flash", "inputTokenLimit": 1000});

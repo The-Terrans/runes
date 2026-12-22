@@ -5,13 +5,15 @@ use serde_json::Value;
 
 use crate::agent::close_dangling_tool_calls;
 use crate::compact;
-use crate::provider::{Msg, Role, Usage};
+use crate::provider::{Msg, Role, ThinkingLevel, Usage};
 
 /// What a log holds, as of its last line.
 #[derive(Default, Debug)]
 pub struct History {
     /// The meta line's model: `provider/model`, or a bare name from before 0.5.
     pub model: Option<String>,
+    /// Last thinking level chosen via `/thinking`.
+    pub thinking: Option<ThinkingLevel>,
     pub msgs: Vec<Msg>,
     /// Extension names and system text in the order last sent, independent of config.
     pub sections: Vec<(String, String)>,
@@ -45,6 +47,11 @@ pub fn parse(raw: &str) -> History {
             Some("meta" | "model") => {
                 if let Some(m) = v["model"].as_str().filter(|s| !s.is_empty()) {
                     h.model = Some(m.to_string());
+                }
+            }
+            Some("thinking") => {
+                if let Some(level) = v["thinking"].as_str().and_then(ThinkingLevel::parse) {
+                    h.thinking = Some(level);
                 }
             }
             Some("message") => message(&mut h, &v),

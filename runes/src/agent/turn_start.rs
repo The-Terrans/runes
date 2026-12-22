@@ -26,6 +26,7 @@ impl Agent {
         self.msgs = vec![Msg::system(system_prompt(&self.cwd))];
         self.compaction.clear();
         self.settle();
+        self.emit_context();
     }
 
     pub(super) async fn start_turn(

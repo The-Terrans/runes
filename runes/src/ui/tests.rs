@@ -74,6 +74,8 @@ async fn connect(
     let host = Host::load(&runes, ctx, event_tx);
     let cfg = Config::openai(url, "", "mock");
     let agent = Agent::new(Some(cfg), history, dir.clone(), session, host.clone());
+    let thinking = agent.thinking();
+    let context = agent.context_info();
     let transcript = agent.transcript();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));
 
@@ -85,6 +87,9 @@ async fn connect(
         session_id: engine_info.0,
         session_path: engine_info.1,
         model: "mock".into(),
+        thinking,
+        thinking_levels: runes_protocol::provider::ThinkingLevel::STANDARD.to_vec(),
+        context,
         cwd: dir.clone(),
         log: runes.join("logs/runes.log"),
     };
@@ -202,6 +207,7 @@ async fn hello_and_snapshot_come_first_with_the_resumed_conversation() {
             {"name": "compact", "description": "Summarise the older conversation now", "from": "runes", "args": "[focus]"},
             {"name": "login", "description": "Sign in through a provider extension", "from": "runes", "args": "[provider]"},
             {"name": "model", "description": "Switch the active model", "from": "runes", "args": "[provider/model]"},
+            {"name": "thinking", "description": "Set thinking level (default, off, low, medium, high)", "from": "runes", "args": "[level]"},
             {"name": "quit", "description": "Stop the turn, write the log, and exit", "from": "runes"}
         ])
     );

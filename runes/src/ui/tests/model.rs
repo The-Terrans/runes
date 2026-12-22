@@ -3,8 +3,9 @@ use super::*;
 const CATALOG_PROVIDER: &str = r#"
 name = os.path.basename(sys.argv[0]).split('.')[0]
 models = [
-    dict(id='alpha/one', context_tokens=32000),
-    dict(id='beta/free', context_tokens=64000),
+    dict(id='alpha/one', context_tokens=32000, thinking='default'),
+    dict(id='beta/free', context_tokens=64000, thinking='none'),
+    dict(id='gamma/pro', context_tokens=128000, thinking='default', thinking_levels=['off', 'low', 'high', 'max']),
 ]
 for m in messages():
     method = m.get('method')
@@ -13,11 +14,12 @@ for m in messages():
     elif method == 'provider/stream':
         p = m['params']
         model = p['model']
+        thinking = p.get('thinking') or 'default'
         # Confirm no synthetic model-switch text ever entered the provider's messages.
         for msg in p['messages']:
             assert 'Switched model' not in (msg.get('content') or '')
-        send(dict(method='provider/text', params=dict(id=m['id'], text=f'from:{model}')))
-        reply(m, dict(calls=[]))
+        send(dict(method='provider/text', params=dict(id=m['id'], text=f'from:{model}:{thinking}')))
+        reply(m, dict(calls=[], usage=dict(prompt_tokens=1000, completion_tokens=200)))
     elif method == 'shutdown':
         break
 "#;
@@ -53,7 +55,11 @@ async fn model_picker_switches_model_persists_to_session_and_keeps_conversation_
     assert_eq!(picker["params"]["title"], "Select model");
     assert_eq!(
         picker["params"]["options"],
-        json!(["openrouter/alpha/one", "openrouter/beta/free"])
+        json!([
+            "openrouter/alpha/one",
+            "openrouter/beta/free",
+            "openrouter/gamma/pro"
+        ])
     );
     ui.write(&rpc::ok(
         picker["id"].clone(),
@@ -63,7 +69,7 @@ async fn model_picker_switches_model_persists_to_session_and_keeps_conversation_
 
     let mut saw_changed = false;
     let mut reply_text = None;
-    for _ in 0..4 {
+    for _ in 0..6 {
         let msg = ui.recv().await;
         if kind(&msg) == "model_changed" {
             assert_eq!(msg["params"]["model"], "openrouter/beta/free");
@@ -89,7 +95,7 @@ async fn model_picker_switches_model_persists_to_session_and_keeps_conversation_
         .filter(|e| kind(e) == "text")
         .map(|e| e["params"]["text"].as_str().unwrap())
         .collect();
-    assert_eq!(streamed, "from:beta/free");
+    assert_eq!(streamed, "from:beta/free:default");
     assert_eq!(
         seen.lock().unwrap().len(),
         1,
@@ -232,6 +238,8 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
     let host = Host::load(&runes, ctx, event_tx);
     let mut agent = Agent::new(None, vec![], dir.clone(), session, host.clone());
     agent.enable_compaction(crate::compact::Settings::off());
+    let thinking = agent.thinking();
+    let context = agent.context_info();
     let transcript = agent.transcript();
     let engine_task = tokio::spawn(agent::run(agent, command_rx));
 
@@ -243,6 +251,9 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
         session_id: engine_info.0,
         session_path: engine_info.1,
         model: String::new(),
+        thinking,
+        thinking_levels: runes_protocol::provider::ThinkingLevel::STANDARD.to_vec(),
+        context,
         cwd: dir.clone(),
         log: runes.join("logs/runes.log"),
     };
@@ -285,6 +296,22 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
         .unwrap()
         .contains(crate::config::NO_MODEL));
 
+    // `/thinking` with no args still opens the picker before a model is selected.
+    let id = ui.call("command", json!({"name": "thinking"})).await;
+    let picker = ui
+        .until(|v| v["method"] == "ui/select")
+        .await
+        .pop()
+        .unwrap();
+    assert_eq!(
+        picker["params"]["options"],
+        json!(["default", "off", "low", "medium", "high"])
+    );
+    ui.write(&rpc::ok(picker["id"].clone(), json!({"choice": "low"})))
+        .await;
+    let done = ui.until(|v| v["id"] == id).await.pop().unwrap();
+    assert_eq!(done["result"]["text"], "Thinking set to low.");
+
     // Selecting a model recovers the session and lets prompts run.
     let (reply, events) = ui
         .ask(
@@ -307,7 +334,7 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
         .filter(|e| kind(e) == "text")
         .map(|e| e["params"]["text"].as_str().unwrap())
         .collect();
-    assert_eq!(streamed, "from:alpha/one");
+    assert_eq!(streamed, "from:alpha/one:low");
 
     let (resumed, msgs) = Session::resume(&session_path).await.unwrap();
     assert_eq!(
@@ -315,5 +342,121 @@ async fn starting_without_a_model_notifies_blocks_prompts_and_recovers_via_model
         Some("openrouter/alpha/one")
     );
     assert_eq!(msgs.len(), 2);
+    ui.finish().await;
+}
+
+#[tokio::test]
+async fn thinking_picker_validates_model_capabilities_persists_and_emits_context() {
+    let (url, _) = fake_provider(vec![]).await;
+    let mut ui = connect(
+        &url,
+        "thinking-and-context",
+        vec![],
+        &[("openrouter", CATALOG_PROVIDER)],
+        65536,
+    )
+    .await;
+    let hello = ui.recv().await;
+    assert_eq!(hello["params"]["thinking"], "default");
+    let session_path = PathBuf::from(hello["params"]["session_path"].as_str().unwrap());
+    ui.until(|v| kind(v) == "snapshot").await;
+
+    // Switch to `openrouter/gamma/pro` which advertises `thinking_levels: ['off', 'low', 'high', 'max']` and 128k window.
+    let (_, events) = ui
+        .ask(
+            "command",
+            json!({"name": "model", "args": "openrouter/gamma/pro"}),
+        )
+        .await;
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "context_updated" && e["params"]["window_tokens"] == 128_000));
+    assert!(events.iter().any(|e| {
+        kind(e) == "thinking_options"
+            && e["params"]["levels"] == json!(["default", "off", "low", "high", "max"])
+    }));
+
+    // `/thinking` picker only offers the model's supported levels (`default`, `off`, `low`, `high`, `max`).
+    let id = ui.call("command", json!({"name": "thinking"})).await;
+    let picker = ui
+        .until(|v| v["method"] == "ui/select")
+        .await
+        .pop()
+        .unwrap();
+    assert_eq!(picker["params"]["title"], "Select thinking level");
+    assert_eq!(
+        picker["params"]["options"],
+        json!(["default", "off", "low", "high", "max"])
+    );
+    ui.write(&rpc::ok(picker["id"].clone(), json!({"choice": "high"})))
+        .await;
+    let mut saw_thinking = false;
+    let mut reply_text = None;
+    for _ in 0..4 {
+        let msg = ui.recv().await;
+        if kind(&msg) == "thinking_changed" {
+            assert_eq!(msg["params"]["thinking"], "high");
+            saw_thinking = true;
+        } else if msg["id"] == id {
+            reply_text = msg["result"]["text"].as_str().map(String::from);
+        }
+        if saw_thinking && reply_text.is_some() {
+            break;
+        }
+    }
+    assert!(saw_thinking);
+    assert_eq!(reply_text.as_deref(), Some("Thinking set to high."));
+
+    // Unsupported level `medium` for `gamma/pro` is rejected clearly.
+    let (reply, _) = ui
+        .ask("command", json!({"name": "thinking", "args": "medium"}))
+        .await;
+    assert!(reply["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Supported: default, off, low, high, max"));
+
+    // Next turn forwards `thinking: "high"` to the extension and emits `context_updated` with usage.
+    ui.ask("prompt", json!({"text": "go"})).await;
+    let events = ui.until(is_turn_end).await;
+    let streamed: String = events
+        .iter()
+        .filter(|e| kind(e) == "text")
+        .map(|e| e["params"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(streamed, "from:gamma/pro:high");
+    assert!(events.iter().any(|e| {
+        kind(e) == "context_updated"
+            && e["params"]["used_tokens"] == 1_200
+            && e["params"]["window_tokens"] == 128_000
+    }));
+
+    // Session log persisted `high` before switching to a non-thinking model.
+    let (resumed, _) = Session::resume(&session_path).await.unwrap();
+    assert_eq!(
+        resumed.history().thinking,
+        Some(runes_protocol::provider::ThinkingLevel::High)
+    );
+
+    // Switching to a model with `thinking: 'none'` auto-resets `high` back to `default` and rejects `low`.
+    let (_, events) = ui
+        .ask(
+            "command",
+            json!({"name": "model", "args": "openrouter/beta/free"}),
+        )
+        .await;
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "thinking_changed" && e["params"]["thinking"] == "default"));
+    assert!(events
+        .iter()
+        .any(|e| kind(e) == "thinking_options" && e["params"]["levels"] == json!(["default"])));
+    let (reply, _) = ui
+        .ask("command", json!({"name": "thinking", "args": "low"}))
+        .await;
+    assert!(reply["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("does not support thinking"));
     ui.finish().await;
 }

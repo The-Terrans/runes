@@ -9,12 +9,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
+use runes_protocol::provider::ThinkingLevel;
+use runes_protocol::ui::ContextInfo;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::compact;
-use crate::config::Config;
+use crate::config::{Config, Kind};
 use crate::ext::{Decision, Host};
+use crate::models;
 use crate::provider::{self, Msg, Role, ToolCall};
 use crate::session::Session;
 use crate::tools;
@@ -45,6 +48,10 @@ pub struct Agent {
     /// Token counts and the context window, for compaction.
     compaction: compact::State,
     compaction_enabled: bool,
+    /// User-selected reasoning effort for subsequent turns.
+    thinking: ThinkingLevel,
+    /// Active model's known context window in tokens, for UI metadata.
+    window_tokens: Option<u64>,
 }
 
 /// Process commands until every sender is dropped. While a prompt or `/command`
@@ -77,6 +84,14 @@ pub async fn run(mut agent: Agent, mut commands: mpsc::Receiver<Command>) {
                 reply,
             } => {
                 agent.switch_model(cfg, compaction, reply).await;
+                continue;
+            }
+            Command::ThinkingOptions { reply } => {
+                agent.thinking_options(reply).await;
+                continue;
+            }
+            Command::SetThinking { level, reply } => {
+                agent.set_thinking(level, reply).await;
                 continue;
             }
             Command::Prompt { text, cancel } => {
@@ -134,6 +149,12 @@ impl Agent {
             .as_ref()
             .map(|c| (c.provider.as_str(), c.model.as_str()))
             .unwrap_or(("", ""));
+        let thinking = session.history().thinking.unwrap_or_default();
+        let window_tokens = if provider.is_empty() {
+            None
+        } else {
+            session.history().window(provider, model)
+        };
         let compaction = compact::State::new(provider, model, session.history());
         Self {
             cfg,
@@ -146,7 +167,26 @@ impl Agent {
             settled,
             compaction,
             compaction_enabled: false,
+            thinking,
+            window_tokens,
         }
+    }
+
+    pub fn thinking(&self) -> ThinkingLevel {
+        self.thinking
+    }
+
+    pub fn context_info(&self) -> ContextInfo {
+        ContextInfo {
+            used_tokens: self.compaction.last.map(|u| u.total()),
+            window_tokens: self.compaction.current_window().or(self.window_tokens),
+        }
+    }
+
+    pub(super) fn emit_context(&self) {
+        self.emit(Event::ContextUpdated {
+            context: self.context_info(),
+        });
     }
 
     async fn switch_model(
@@ -164,14 +204,90 @@ impl Agent {
         } else {
             compact::Settings::off()
         };
+        let mut window_tokens = settings
+            .context_tokens
+            .or_else(|| self.session.history().window(&cfg.provider, &cfg.model));
+        let supported = if cfg.kind == Kind::Extension {
+            let info = cfg.models.get().await;
+            if window_tokens.is_none() {
+                window_tokens = info.context_tokens;
+            }
+            Some(models::supported_levels(&info))
+        } else {
+            None
+        };
         self.compaction
             .switch_model(settings, &cfg, self.session.history());
+        self.window_tokens = window_tokens;
         self.cfg = Some(cfg);
         self.emit(Event::ModelChanged {
             model: spec.clone(),
         });
+        if let Some(levels) = supported {
+            if self.thinking != ThinkingLevel::Default && !levels.contains(&self.thinking) {
+                let prev = self.thinking;
+                self.thinking = ThinkingLevel::Default;
+                if let Err(e) = self.session.append_thinking(ThinkingLevel::Default).await {
+                    self.emit(Event::Notice(format!("session write failed: {e:#}")));
+                }
+                self.emit(Event::ThinkingChanged {
+                    thinking: ThinkingLevel::Default,
+                });
+                self.emit(Event::Notice(format!(
+                    "thinking level \"{prev}\" is not supported by {spec}; reset to default"
+                )));
+            }
+            self.emit(Event::ThinkingOptions { levels });
+        } else {
+            self.emit(Event::ThinkingOptions {
+                levels: ThinkingLevel::STANDARD.to_vec(),
+            });
+        }
+        self.emit_context();
         let _ = reply.send(Ok(RunReply {
             text: Some(format!("Switched model to {spec}.")),
+            turn: false,
+        }));
+    }
+
+    async fn thinking_options(&self, reply: oneshot::Sender<Result<Vec<ThinkingLevel>, String>>) {
+        let levels = match &self.cfg {
+            Some(cfg) => models::supported_levels(&cfg.models.get().await),
+            None => ThinkingLevel::STANDARD.to_vec(),
+        };
+        let _ = reply.send(Ok(levels));
+    }
+
+    async fn set_thinking(
+        &mut self,
+        level: ThinkingLevel,
+        reply: oneshot::Sender<Result<RunReply, String>>,
+    ) {
+        if let Some(cfg) = &self.cfg {
+            let spec = cfg.spec();
+            let info = cfg.models.get().await;
+            let supported = models::supported_levels(&info);
+            if !supported.contains(&level) {
+                let msg = if info.thinking == Some(models::Thinking::None) {
+                    format!("{spec} does not support thinking.")
+                } else {
+                    let names: Vec<_> = supported.iter().map(|l| l.as_str()).collect();
+                    format!(
+                        "{spec} does not support thinking level \"{level}\". Supported: {}",
+                        names.join(", ")
+                    )
+                };
+                let _ = reply.send(Err(msg));
+                return;
+            }
+        }
+        if let Err(e) = self.session.append_thinking(level).await {
+            self.emit(Event::Notice(format!("session write failed: {e:#}")));
+        }
+        self.thinking = level;
+        self.emit(Event::ThinkingChanged { thinking: level });
+        let _ = reply.send(Ok(RunReply {
+            text: Some(format!("Thinking set to {level}.")),
             turn: false,
         }));
     }
@@ -283,7 +399,7 @@ impl Agent {
                 tokio::select! {
                     biased;
                     _ = cancelled(&mut cancel) => None,
-                    r = provider::stream_chat(&self.host, cfg, &self.msgs, &specs, &mut on_text) => Some(r),
+                    r = provider::stream_chat(&self.host, cfg, &self.msgs, &specs, self.thinking, &mut on_text) => Some(r),
                 }
             };
 

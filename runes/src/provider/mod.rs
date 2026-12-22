@@ -35,7 +35,7 @@ pub struct FnDef {
 
 // -------------------------------------------------------------------- usage
 
-pub use runes_protocol::provider::Usage;
+pub use runes_protocol::provider::{ThinkingLevel, Usage};
 
 /// One finished model reply.
 pub struct Reply {
@@ -61,15 +61,16 @@ pub async fn stream_chat(
     cfg: &Config,
     msgs: &[Msg],
     tools: &[ToolDef],
+    thinking: ThinkingLevel,
     on_text: &mut (dyn FnMut(&str) + Send),
 ) -> Result<Reply> {
     let msgs = for_model(msgs, &cfg.provider, &cfg.model);
     match cfg.kind {
-        Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, on_text).await,
-        Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, on_text).await,
-        Kind::Gemini => gemini::stream_chat(cfg, &msgs, tools, on_text).await,
+        Kind::OpenAi => openai::stream_chat(cfg, &msgs, tools, thinking, on_text).await,
+        Kind::Anthropic => anthropic::stream_chat(cfg, &msgs, tools, thinking, on_text).await,
+        Kind::Gemini => gemini::stream_chat(cfg, &msgs, tools, thinking, on_text).await,
         Kind::Extension => {
-            host.stream_provider(&cfg.provider, &cfg.model, &msgs, tools, on_text)
+            host.stream_provider(&cfg.provider, &cfg.model, &msgs, tools, thinking, on_text)
                 .await
         }
     }

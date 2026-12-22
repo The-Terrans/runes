@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Info, Thinking};
+use super::{Info, Thinking, ThinkingLevel};
 use crate::provider::anthropic::{auth, VERSION};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,11 +31,34 @@ fn parse(body: &Value) -> Result<Info, ()> {
         return Err(());
     }
     let positive = |v: &Value| v.as_u64().filter(|&n| n > 0);
+    let thinking = thinking(&body["capabilities"]["thinking"]);
     Ok(Info {
         context_tokens: positive(&body["max_input_tokens"]),
         output_tokens: positive(&body["max_tokens"]),
-        thinking: thinking(&body["capabilities"]["thinking"]),
+        thinking,
+        thinking_levels: effort_levels(&body["capabilities"]["effort"]),
     })
+}
+
+fn effort_levels(effort: &Value) -> Option<Vec<ThinkingLevel>> {
+    if effort["supported"].as_bool() != Some(true) {
+        return None;
+    }
+    let mut levels: Vec<ThinkingLevel> = [
+        ("low", ThinkingLevel::Low),
+        ("medium", ThinkingLevel::Medium),
+        ("high", ThinkingLevel::High),
+        ("max", ThinkingLevel::Max),
+    ]
+    .into_iter()
+    .filter(|(k, _)| effort[*k]["supported"].as_bool() == Some(true))
+    .map(|(_, level)| level)
+    .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    levels.insert(0, ThinkingLevel::Off);
+    Some(levels)
 }
 
 /// Adaptive when the model takes it, else a budget; `None` when the API doesn't say.
@@ -70,6 +93,7 @@ mod tests {
                 context_tokens: Some(1_000_000),
                 output_tokens: Some(128_000),
                 thinking: Some(Thinking::Adaptive),
+                thinking_levels: None,
             })
         );
         let budget = model(json!({"supported": true, "types": {

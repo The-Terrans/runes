@@ -68,6 +68,16 @@ impl State {
         self.start(settings, cfg, history);
     }
 
+    /// The known or previously saved context window for the active model, without waiting
+    /// on a network lookup.
+    pub fn current_window(&self) -> Option<u64> {
+        match self.window {
+            Window::Known(n) => Some(n),
+            Window::Pending { saved, .. } => saved,
+            Window::Off => self.settings.context_tokens,
+        }
+    }
+
     /// The model's window, once known. Waits for the lookup the first time, saves a
     /// newly reported window in the log, and reports via `notice` when it stays unknown.
     pub async fn window(
