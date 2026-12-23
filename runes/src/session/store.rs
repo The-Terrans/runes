@@ -245,6 +245,9 @@ fn summarize(id: String, path: &Path) -> Result<Option<Summary>> {
         title,
         title_source,
         updated,
+        running: false,
+        busy: false,
+        attached: false,
     }))
 }
 

@@ -118,8 +118,9 @@ They count only usage recorded with assistant replies, not the current context s
 
 Open `/sessions` even during a turn. Type to filter by title, ID, or directory, press **Tab** to switch
 between this project and all projects, then use **↑/↓** and **Enter** to resume. **Esc** closes
-without switching. Selecting a running session reconnects to its live turn and queue without
-restarting it. A session already attached to another terminal stays there.
+without switching. Live sessions are marked `[● working]`, `[running]`, or `[attached]`. Selecting a
+running session reconnects to its live turn and queue without restarting it. A session already
+attached to another terminal stays there.
 
 - `/name Fix parser tests` gives the current session a `[named]` title. Otherwise `/sessions`
   and `--list` show `[prompt]` with the first prompt, or `No prompt yet` if there isn't one.

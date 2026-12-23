@@ -71,10 +71,30 @@ impl Server {
 
     pub(super) async fn session_list(&self) -> Result<Value, (i64, String)> {
         let dir = self.host.runes_dir().join("sessions");
-        let rows: Vec<session::Summary> = spawn_blocking(move || session::list(&dir))
+        let mut rows: Vec<session::Summary> = spawn_blocking(move || session::list(&dir))
             .await
             .map_err(failed)?
             .map_err(failed)?;
+        let run_dir = self
+            .daemon_run_dir
+            .clone()
+            .unwrap_or_else(|| self.host.runes_dir().join("run"));
+        let mut live: std::collections::HashMap<String, (bool, bool)> = daemon::others(&run_dir)
+            .await
+            .into_iter()
+            .map(|info| (info.session_id, (info.busy, info.attached)))
+            .collect();
+        live.insert(
+            self.session_id.clone(),
+            (self.is_daemon_busy() || self.handoff.is_some(), true),
+        );
+        for row in &mut rows {
+            if let Some(&(busy, attached)) = live.get(&row.id) {
+                row.running = true;
+                row.busy = busy;
+                row.attached = attached;
+            }
+        }
         serde_json::to_value(rows).map_err(failed)
     }
 

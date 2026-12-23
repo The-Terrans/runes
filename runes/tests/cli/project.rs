@@ -78,7 +78,11 @@ if not old.exists():
 else:
     assert current == pathlib.Path('fresh').read_text(), current
     rows = call(1, 'sessions/list')
-    assert any(r['id'] == old.read_text() for r in rows), rows
+    by_id = {r['id']: r for r in rows}
+    old_row = by_id[old.read_text()]
+    assert old_row.get('running') is True and old_row.get('busy') is True and not old_row.get('attached'), old_row
+    cur_row = by_id[current]
+    assert cur_row.get('running') is True and cur_row.get('attached') is True and not cur_row.get('busy'), cur_row
     target = call(2, 'command', name='resume', args=old.read_text(), handoff=True)['handoff']
 next_s, next_f, sid, running = connect(target['socket'])
 assert sid == target['session_id'] and sid != current
@@ -108,6 +112,62 @@ call(4, 'quit')
         std::fs::read_to_string(work.join("original")).unwrap()
     );
     for id in [original, fresh] {
+        assert!(home
+            .runes(&["--stop", &id])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+}
+
+#[test]
+fn sessions_list_reports_idle_detached_and_stopped_sessions() {
+    let home = Home::new("project-list-status");
+    let ui = script(&home, "ui.py", FAKE_UI);
+    home.config(json!({"ui": ["python3", ui]}));
+    let stopped = "stopped-1";
+    let sessions_dir = home.0.join(".runes/sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    std::fs::write(
+        sessions_dir.join(format!("{stopped}.jsonl")),
+        format!(
+            "{}\n{}\n",
+            json!({"type": "meta", "created": stopped, "cwd": home.0.join("work")}),
+            json!({"type": "title", "title": "Stopped"})
+        ),
+    )
+    .unwrap();
+    let idle = launch(&home, &["-m", "openai/mock"]);
+    let check_ui = script(
+        &home,
+        "list.py",
+        &format!(
+            r#"
+import json, os, socket
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+s.connect(os.environ['RUNES_SOCKET'])
+f = s.makefile('rb')
+hello = json.loads(f.readline())['params']
+cur = hello['session_id']
+json.loads(f.readline())
+s.sendall((json.dumps(dict(jsonrpc='2.0', id=1, method='sessions/list', params={{}})) + '\n').encode())
+for line in f:
+    m = json.loads(line)
+    if m.get('id') == 1:
+        rows = {{r['id']: r for r in m['result']}}
+        break
+assert rows[cur].get('running') is True and rows[cur].get('attached') is True and not rows[cur].get('busy'), rows[cur]
+assert rows['{idle}'].get('running') is True and not rows['{idle}'].get('busy') and not rows['{idle}'].get('attached'), rows['{idle}']
+assert not rows['{stopped}'].get('running') and not rows['{stopped}'].get('busy') and not rows['{stopped}'].get('attached'), rows['{stopped}']
+s.sendall((json.dumps(dict(jsonrpc='2.0', id=2, method='quit', params={{}})) + '\n').encode())
+"#
+        ),
+    );
+    home.config(json!({"ui": ["python3", check_ui]}));
+    let current = launch(&home, &["-m", "openai/mock"]);
+    for id in [idle, current] {
         assert!(home
             .runes(&["--stop", &id])
             .output()

@@ -148,6 +148,15 @@ pub struct SessionSummary {
     pub title_source: TitleSource,
     /// Last modification in milliseconds since the Unix epoch.
     pub updated: u64,
+    /// A live daemon currently owns this session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    /// The live daemon has an active turn, command, or queued work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+    /// A UI client is currently attached to this session's daemon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -538,6 +547,48 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<QueueChangedParams>(v).unwrap(),
             changed
+        );
+    }
+
+    #[test]
+    fn session_summary_live_status_fields_round_trip_and_default() {
+        let live = SessionSummary {
+            id: "s1".into(),
+            cwd: "/tmp/work".into(),
+            title: "Active".into(),
+            title_source: TitleSource::Named,
+            updated: 42,
+            running: true,
+            busy: true,
+            attached: true,
+        };
+        let v = serde_json::to_value(&live).unwrap();
+        assert_eq!(v["running"], true);
+        assert_eq!(v["busy"], true);
+        assert_eq!(v["attached"], true);
+        assert_eq!(serde_json::from_value::<SessionSummary>(v).unwrap(), live);
+
+        let stopped = SessionSummary {
+            running: false,
+            busy: false,
+            attached: false,
+            ..live.clone()
+        };
+        let v = serde_json::to_value(&stopped).unwrap();
+        assert!(v.get("running").is_none());
+        assert!(v.get("busy").is_none());
+        assert!(v.get("attached").is_none());
+
+        let legacy = json!({
+            "id": "s1",
+            "cwd": "/tmp/work",
+            "title": "Active",
+            "title_source": "named",
+            "updated": 42
+        });
+        assert_eq!(
+            serde_json::from_value::<SessionSummary>(legacy).unwrap(),
+            stopped
         );
     }
 }

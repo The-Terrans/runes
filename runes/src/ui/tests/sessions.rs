@@ -24,12 +24,16 @@ async fn sessions_switch_without_reconnecting_and_restore_project_history() {
     let (list, _) = ui.ask("sessions/list", json!({})).await;
     let rows = list["result"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows
-        .iter()
-        .any(|r| r["id"] == *current && r["title"] == "Fix tests"));
-    assert!(rows
-        .iter()
-        .any(|r| r["id"] == id && r["title"] == "earlier turn"));
+    let current_row = rows.iter().find(|r| r["id"] == *current).unwrap();
+    assert_eq!(current_row["title"], "Fix tests");
+    assert_eq!(current_row["running"], true);
+    assert_eq!(current_row["attached"], true);
+    assert!(current_row.get("busy").is_none());
+    let stopped_row = rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(stopped_row["title"], "earlier turn");
+    assert!(stopped_row.get("running").is_none());
+    assert!(stopped_row.get("busy").is_none());
+    assert!(stopped_row.get("attached").is_none());
 
     let (reply, events) = ui.ask("command", json!({"name":"resume", "args":id})).await;
     assert_eq!(reply["result"], json!({}), "{reply}");
