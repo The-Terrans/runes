@@ -1,9 +1,10 @@
 //! Rebuild a session from its log: messages, the provider's counts, compactions, and saved
 //! context windows.
 
+use runes_protocol::ui::ThinkingText;
 use serde_json::Value;
 
-use crate::agent::close_dangling_tool_calls;
+use crate::agent::{close_dangling_tool_calls, rebase_thinking_after_compaction};
 use crate::compact;
 use crate::provider::{Msg, Role, ThinkingLevel, Usage};
 
@@ -15,6 +16,8 @@ pub struct History {
     /// Last thinking level chosen via `/thinking`.
     pub thinking: Option<ThinkingLevel>,
     pub msgs: Vec<Msg>,
+    /// UI-only streamed thinking blocks positioned against `msgs` (excluding system).
+    pub thinking_text: Vec<ThinkingText>,
     /// Extension names and system text in the order last sent, independent of config.
     pub sections: Vec<(String, String)>,
     /// The provider's count for each assistant message in `msgs`, in order.
@@ -54,6 +57,15 @@ pub fn parse(raw: &str) -> History {
                     h.thinking = Some(level);
                 }
             }
+            Some("thinking_text") => {
+                if let Some(text) = v["text"].as_str().filter(|s| !s.is_empty()) {
+                    let before = h.msgs.iter().filter(|m| m.role != Role::System).count();
+                    h.thinking_text.push(ThinkingText {
+                        before,
+                        text: text.to_string(),
+                    });
+                }
+            }
             Some("message") => message(&mut h, &v),
             Some("system_section") => {
                 if let (Some(name), Some(text)) = (v["from"].as_str(), v["text"].as_str()) {
@@ -62,6 +74,7 @@ pub fn parse(raw: &str) -> History {
             }
             Some("clear") => {
                 h.msgs.clear();
+                h.thinking_text.clear();
                 h.sections.clear();
                 h.usages.clear();
                 h.last_usage = None;
@@ -94,11 +107,17 @@ fn compaction(h: &mut History, v: &Value) {
     let (Some(summary), Some(kept)) = (v["summary"].as_str(), v["kept"].as_u64()) else {
         return;
     };
-    close_dangling_tool_calls(&mut h.msgs);
+    close_dangling_tool_calls(&mut h.msgs, &mut h.thinking_text);
     let kept = (kept as usize).min(h.msgs.len());
-    let tail = h.msgs.split_off(h.msgs.len() - kept);
+    let split_at = h.msgs.len() - kept;
+    let dropped = h.msgs[..split_at]
+        .iter()
+        .filter(|m| m.role != Role::System)
+        .count();
+    let tail = h.msgs.split_off(split_at);
     let replies = tail.iter().filter(|m| m.role == Role::Assistant).count();
     h.usages = h.usages.split_off(h.usages.len().saturating_sub(replies));
+    rebase_thinking_after_compaction(&mut h.thinking_text, dropped);
     h.msgs = vec![compact::summary_msg(summary)];
     h.msgs.extend(tail);
     h.last_usage = None;
@@ -265,5 +284,110 @@ mod tests {
         ]));
         assert_eq!(h.model.as_deref(), Some("openrouter/openrouter/free"));
         assert!(h.msgs.is_empty());
+    }
+
+    #[test]
+    fn thinking_text_replays_at_exact_boundaries_and_clears() {
+        let h = parse(&lines(&[
+            msg("user", "u1"),
+            json!({"type": "thinking_text", "text": ""}),
+            json!({"type": "thinking_text", "text": "t1a"}),
+            json!({"type": "thinking_text", "text": "t1b"}),
+            reply("a1", 50),
+            msg("user", "u2"),
+            json!({"type": "thinking_text", "text": "trailing"}),
+        ]));
+        assert_eq!(texts(&h), ["u1", "a1", "u2"]);
+        assert_eq!(
+            h.thinking_text,
+            [
+                ThinkingText {
+                    before: 1,
+                    text: "t1a".into(),
+                },
+                ThinkingText {
+                    before: 1,
+                    text: "t1b".into(),
+                },
+                ThinkingText {
+                    before: 3,
+                    text: "trailing".into(),
+                },
+            ]
+        );
+
+        let cleared = parse(&lines(&[
+            msg("user", "u1"),
+            json!({"type": "thinking_text", "text": "old"}),
+            reply("a1", 50),
+            json!({"type": "clear"}),
+            msg("user", "u2"),
+            json!({"type": "thinking_text", "text": "fresh"}),
+        ]));
+        assert_eq!(texts(&cleared), ["u2"]);
+        assert_eq!(
+            cleared.thinking_text,
+            [ThinkingText {
+                before: 1,
+                text: "fresh".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn compaction_rebases_kept_thinking_text_and_drops_summarised() {
+        let h = parse(&lines(&[
+            msg("user", "u1"),
+            json!({"type": "thinking_text", "text": "dropped"}),
+            reply("a1", 100),
+            msg("user", "u2"),
+            json!({"type": "thinking_text", "text": "kept-before-a2"}),
+            reply("a2", 200),
+            json!({"type": "thinking_text", "text": "trailing"}),
+            json!({"type": "compaction", "summary": "S1", "kept": 2}),
+        ]));
+        // Summary at 0, kept [u2, a2] at 1..=2.
+        assert_eq!(texts(&h)[1..], ["u2", "a2"]);
+        assert_eq!(
+            h.thinking_text,
+            [
+                ThinkingText {
+                    before: 2,
+                    text: "kept-before-a2".into(),
+                },
+                ThinkingText {
+                    before: 3,
+                    text: "trailing".into(),
+                },
+            ]
+        );
+
+        // Dangling tool call repair before compaction shifts later thinking indices.
+        let repaired = parse(&lines(&[
+            msg("user", "a"),
+            json!({"type": "thinking_text", "text": "t1"}),
+            json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+            ]}}),
+            msg("user", "next"),
+            json!({"type": "thinking_text", "text": "t2"}),
+            reply("ok", 10),
+            json!({"type": "compaction", "summary": "S", "kept": 4}),
+        ]));
+        // [summary, assistant(c1), tool(c1), user(next), assistant(ok)]
+        assert_eq!(repaired.msgs.len(), 5);
+        assert_eq!(
+            repaired.thinking_text,
+            [
+                ThinkingText {
+                    before: 1,
+                    text: "t1".into(),
+                },
+                ThinkingText {
+                    before: 4,
+                    text: "t2".into(),
+                },
+            ]
+        );
     }
 }

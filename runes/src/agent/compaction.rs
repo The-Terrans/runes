@@ -149,6 +149,7 @@ impl Agent {
             .iter()
             .filter(|m| m.role == Role::Assistant)
             .count();
+        super::rebase_thinking_after_compaction(&mut self.thinking_text, summarised);
         self.compaction.compacted(kept_replies);
         self.fresh = Some(Fresh::Compacted);
         if let Err(e) = self.session.append_compaction(&summary, kept, before).await {

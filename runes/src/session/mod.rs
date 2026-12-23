@@ -188,6 +188,12 @@ impl Session {
             .await
     }
 
+    /// Record UI-only streamed thinking from a provider step.
+    pub async fn append_thinking_text(&mut self, text: &str) -> Result<()> {
+        self.write(&json!({"type": "thinking_text", "text": text}))
+            .await
+    }
+
     /// Remove deleted sections, then replay the changed suffix in its new order.
     pub async fn append_sections(
         &mut self,

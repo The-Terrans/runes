@@ -76,6 +76,70 @@ async fn sessions_switch_without_reconnecting_and_restore_project_history() {
 }
 
 #[tokio::test]
+async fn switching_back_replays_thinking_without_changing_the_next_request() {
+    use crate::agent::tests::{frame, tool};
+    let thinking = |s: &str| frame(json!({"choices":[{"delta":{"reasoning_content":s}}]}));
+    let (url, seen) = fake_provider(vec![
+        vec![
+            thinking("before "),
+            thinking("tool"),
+            tool(0, "call1", "read", json!({"path":"missing"})),
+        ],
+        vec![thinking("after tool"), text("answer")],
+        vec![thinking("partial"), after(5000, text("not finished"))],
+        vec![text("continued")],
+    ])
+    .await;
+    let mut ui = connect(&url, "thinking-replay", vec![], &[], 65536).await;
+    let original = ui.recv().await["params"]["session_id"].clone();
+    ui.until(|e| kind(e) == "snapshot").await;
+    std::fs::write(
+        ui.dir.join(".runes/config.json"),
+        json!({
+            "providers": {"openai": {"base_url": url}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    ui.ask("prompt", json!({"text":"start"})).await;
+    ui.until(is_turn_end).await;
+    ui.ask("prompt", json!({"text":"interrupt"})).await;
+    ui.until(|e| kind(e) == "thinking").await;
+    ui.ask("cancel", json!({})).await;
+    ui.until(is_turn_end).await;
+
+    let (_, events) = ui.ask("command", json!({"name":"new"})).await;
+    let fresh = events.iter().find(|e| kind(e) == "snapshot").unwrap();
+    assert!(fresh["params"].get("thinking_text").is_none());
+    let (reply, events) = ui
+        .ask("command", json!({"name":"resume", "args":original}))
+        .await;
+    assert_eq!(reply["result"], json!({}), "{reply}");
+    let snap = &events.iter().find(|e| kind(e) == "snapshot").unwrap()["params"];
+    assert_eq!(
+        snap["thinking_text"],
+        json!([
+            {"before":1,"text":"before tool"},
+            {"before":3,"text":"after tool"},
+            {"before":5,"text":"partial"}
+        ])
+    );
+    assert_eq!(snap["messages"].as_array().unwrap().len(), 5);
+    ui.ask("prompt", json!({"text":"continue"})).await;
+    ui.until(is_turn_end).await;
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4);
+    let sent = requests[3]["messages"].as_array().unwrap();
+    let previous = requests[2]["messages"].as_array().unwrap();
+    assert!(sent.starts_with(previous));
+    assert_eq!(sent.len(), previous.len() + 1);
+    for display in ["before tool", "after tool", "partial"] {
+        assert!(!requests[3]["messages"].to_string().contains(display));
+    }
+    ui.finish().await;
+}
+
+#[tokio::test]
 async fn info_reports_whole_log_across_clear_and_model_changes_without_adding_messages() {
     use crate::provider::{Function, ToolCall, Usage};
 

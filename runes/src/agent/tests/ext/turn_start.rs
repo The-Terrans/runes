@@ -29,7 +29,10 @@ async fn request_prefix_only_grows_even_on_resume_with_reordered_config() {
         prompt: "one".into()
     }));
     let tagged = "<extension name=\"z\">for one</extension>\n<extension name=\"a\">for one</extension>\n\none";
-    assert_eq!(r.agent.transcript().lock().unwrap()[0], Msg::user(tagged));
+    assert_eq!(
+        r.agent.transcript().lock().unwrap().messages[0],
+        Msg::user(tagged)
+    );
     r.agent.prompt("two", never_cancel()).await;
     let warnings = notices(&drain(&mut r.rx));
     assert_eq!(warnings.len(), 2);
@@ -111,7 +114,7 @@ for m in messages():
             std::fs::read_to_string(r.agent.session.path()).unwrap(),
             before
         );
-        assert!(r.agent.transcript().lock().unwrap().is_empty());
+        assert!(r.agent.transcript().lock().unwrap().messages.is_empty());
         assert!(seen.lock().unwrap().is_empty());
     }
     r.agent.prompt("ok", never_cancel()).await;

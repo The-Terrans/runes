@@ -24,6 +24,7 @@ impl Agent {
         self.sections.clear();
         self.fresh = Some(Fresh::SessionStart);
         self.msgs = vec![Msg::system(system_prompt(&self.cwd))];
+        self.thinking_text.clear();
         self.compaction.clear();
         self.settle();
         self.emit_context();

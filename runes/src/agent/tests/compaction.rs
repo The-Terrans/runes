@@ -227,3 +227,66 @@ async fn a_server_that_rejects_stream_options_gets_one_retry_and_never_sees_it_a
     assert!(seen[0].get("stream_options").is_some());
     assert!(seen[1..].iter().all(|b| b.get("stream_options").is_none()));
 }
+
+#[tokio::test]
+async fn compaction_rebases_kept_thinking_text_and_drops_older_without_sending_it() {
+    // 3 turns before compaction so turn 1 (u1, t1, a1) is dropped while later turns stay.
+    let (url, seen) = fake_provider(vec![
+        vec![thinking("t1"), text("a1"), usage(100, 10)],
+        vec![thinking("t2"), text("a2"), usage(400, 10)],
+        vec![thinking("t3"), text("a3"), usage(900, 10)],
+        vec![text("the summary")],
+        vec![thinking("t4"), text("a4"), usage(300, 10)],
+    ])
+    .await;
+    let (mut agent, mut rx, dir) = agent(&url, "compact-thinking").await;
+    agent.enable_compaction(small_window());
+
+    for p in ["u1", "u2", "u3", "u4"] {
+        agent.prompt(p, never_cancel()).await;
+        assert_eq!(outcome(&drain(&mut rx)), Outcome::Done);
+    }
+
+    let requests = seen.lock().unwrap().clone();
+    let summary_req = &requests[3];
+    let summary_raw = summary_req.to_string();
+    assert!(
+        !summary_raw.contains("t1") && !summary_raw.contains("t2") && !summary_raw.contains("t3"),
+        "compaction input must not include thinking_text: {summary_raw}"
+    );
+
+    let snap = agent.transcript().lock().unwrap().clone();
+    assert!(compact::is_summary(&snap.messages[0]));
+    for tt in &snap.thinking_text {
+        assert_eq!(
+            snap.messages[tt.before].role,
+            Role::Assistant,
+            "thinking {:?} should sit before an assistant message in {:?}",
+            tt,
+            snap.messages
+        );
+    }
+    assert!(
+        !snap.thinking_text.iter().any(|t| t.text == "t1"),
+        "dropped turn's thinking must be excluded: {:?}",
+        snap.thinking_text
+    );
+    assert!(
+        snap.thinking_text.iter().any(|t| t.text == "t3")
+            && snap.thinking_text.iter().any(|t| t.text == "t4"),
+        "kept and post-compaction thinking must remain: {:?}",
+        snap.thinking_text
+    );
+
+    // Resumed session must match the in-memory settled snapshot identically.
+    let (session, msgs) = Session::resume(agent.session.path()).await.unwrap();
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let resumed = Agent::new(
+        Some(Config::openai(&url, "", "mock")),
+        msgs,
+        dir,
+        session,
+        Host::empty(tx2),
+    );
+    assert_eq!(*resumed.transcript().lock().unwrap(), snap);
+}

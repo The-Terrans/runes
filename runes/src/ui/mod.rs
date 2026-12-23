@@ -30,7 +30,6 @@ use runes_protocol::ui::{
     QueueEditParams, QueueRemoveParams, SelectParams, SelectReply, SessionHandoff, Snapshot,
     PROTOCOL,
 };
-use runes_protocol::Msg;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -55,7 +54,7 @@ pub struct Engine {
     pub commands: mpsc::Sender<Command>,
     pub events: mpsc::UnboundedReceiver<Event>,
     /// The conversation between turns, for `snapshot`.
-    pub transcript: Arc<Mutex<Vec<Msg>>>,
+    pub transcript: Arc<Mutex<Snapshot>>,
     /// Pending steering and follow-up messages for this session.
     pub pending: Arc<Mutex<PendingQueue>>,
     /// Cancel switch of the active turn, shared with the engine.
@@ -289,11 +288,9 @@ impl Server {
             commands: command_list(&engine.host),
             tools: engine.host.tool_list(),
         }));
-        let messages = engine.transcript.lock().unwrap().clone();
-        self.send(wire::Event::Snapshot(Snapshot {
-            messages,
-            running: self.mirror.running(),
-        }));
+        let mut snapshot = engine.transcript.lock().unwrap().clone();
+        snapshot.running = self.mirror.running();
+        self.send(wire::Event::Snapshot(snapshot));
         if engine.model.is_empty() {
             self.send(wire::Event::Notice {
                 text: crate::config::NO_MODEL.into(),

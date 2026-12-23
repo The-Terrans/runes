@@ -26,6 +26,10 @@ pub(crate) fn text(s: &str) -> Frame {
     frame(json!({"choices":[{"delta":{"content": s}}]}))
 }
 
+pub(crate) fn thinking(s: &str) -> Frame {
+    frame(json!({"choices":[{"delta":{"reasoning_content": s}}]}))
+}
+
 pub(crate) fn tool(index: usize, id: &str, name: &str, args: Value) -> Frame {
     frame(json!({"choices":[{"delta":{"tool_calls":[
         {"index": index, "id": id, "function": {"name": name, "arguments": args.to_string()}}
@@ -488,11 +492,211 @@ fn dangling_tool_calls_get_results_in_place() {
         Msg::user("next"),
     ];
 
-    assert_eq!(close_dangling_tool_calls(&mut msgs), 1);
+    assert_eq!(close_dangling_tool_calls(&mut msgs, &mut []), 1);
     assert_eq!(msgs[3].tool_call_id.as_deref(), Some("b"));
     assert_eq!(msgs[4].content.as_deref(), Some("next"));
 
     // Already valid: nothing changes.
-    assert_eq!(close_dangling_tool_calls(&mut msgs), 0);
+    assert_eq!(close_dangling_tool_calls(&mut msgs, &mut []), 0);
     assert_eq!(msgs.len(), 5);
+}
+
+#[tokio::test]
+async fn thinking_is_logged_settled_and_replayed_without_entering_provider_requests() {
+    let (url, seen) = fake_provider(vec![
+        vec![
+            thinking("check "),
+            thinking("file"),
+            tool(0, "call_1", "read", json!({"path": "note.txt"})),
+        ],
+        vec![thinking("answer now"), text("done")],
+    ])
+    .await;
+    let (mut agent, mut rx, dir) = agent(&url, "thinking-persist").await;
+    std::fs::write(dir.join("note.txt"), "hello\n").unwrap();
+    let transcript = agent.transcript();
+
+    // Verify mid-turn snapshot does not include the running turn's thinking.
+    let mid_turn = {
+        let transcript = transcript.clone();
+        let watcher = async {
+            let mut saw_thinking_mid_turn = None;
+            while let Some(ev) = rx.recv().await {
+                if matches!(ev, Event::ToolStart { .. }) {
+                    saw_thinking_mid_turn = Some(transcript.lock().unwrap().clone());
+                    break;
+                }
+            }
+            saw_thinking_mid_turn
+        };
+        let (outcome, snap) = tokio::join!(agent.prompt("read it", never_cancel()), watcher);
+        assert_eq!(outcome, Outcome::Done);
+        snap.expect("saw ToolStart")
+    };
+    assert!(mid_turn.messages.is_empty());
+    assert!(mid_turn.thinking_text.is_empty());
+    assert_eq!(mid_turn.running, None);
+    let _ = drain(&mut rx);
+
+    let snap = transcript.lock().unwrap().clone();
+    assert_eq!(snap.running, None);
+    assert_eq!(snap.messages.len(), 4);
+    assert_eq!(
+        snap.thinking_text,
+        [
+            ThinkingText {
+                before: 1,
+                text: "check file".into(),
+            },
+            ThinkingText {
+                before: 3,
+                text: "answer now".into(),
+            },
+        ]
+    );
+
+    // Log has separate thinking_text entries directly before each assistant message.
+    let log = std::fs::read_to_string(agent.session.path()).unwrap();
+    let entries: Vec<Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let kinds: Vec<&str> = entries
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "meta",
+            "message",
+            "thinking_text",
+            "message",
+            "message",
+            "thinking_text",
+            "message",
+        ]
+    );
+    assert_eq!(entries[2]["text"], "check file");
+    assert_eq!(entries[5]["text"], "answer now");
+
+    // Provider requests never contain thinking_text or synthetic messages.
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        let raw = req.to_string();
+        assert!(!raw.contains("check file") && !raw.contains("answer now"));
+    }
+
+    // Resume restores the exact same settled snapshot.
+    let (session, msgs) = Session::resume(agent.session.path()).await.unwrap();
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let resumed = Agent::new(
+        Some(Config::openai(&url, "", "mock")),
+        msgs,
+        dir.clone(),
+        session,
+        Host::empty(tx2),
+    );
+    assert_eq!(*resumed.transcript().lock().unwrap(), snap);
+
+    // Clear resets both messages and thinking_text and replays empty.
+    agent.clear().await;
+    let cleared = transcript.lock().unwrap().clone();
+    assert!(cleared.messages.is_empty());
+    assert!(cleared.thinking_text.is_empty());
+    let (session, msgs) = Session::resume(agent.session.path()).await.unwrap();
+    assert!(msgs.is_empty());
+    assert!(session.history().thinking_text.is_empty());
+}
+
+#[tokio::test]
+async fn cancel_and_provider_error_persist_partial_thinking_at_boundary() {
+    let (url, seen) = fake_provider(vec![
+        vec![thinking("half "), after(5_000, text("never"))],
+        vec![thinking("before error")],
+        vec![thinking("final thought"), text("ok")],
+    ])
+    .await;
+    let (mut agent, mut rx, dir) = agent(&url, "thinking-cancel-err").await;
+
+    // 1. Cancelled after thinking with no assistant text.
+    let (events, _) = prompt_then_cancel(&mut agent, &mut rx, "first", |e| {
+        matches!(e, Event::Thinking(_))
+    })
+    .await;
+    assert_eq!(outcome(&events), Outcome::Cancelled);
+    let snap1 = agent.transcript().lock().unwrap().clone();
+    assert_eq!(snap1.messages, [Msg::user("first")]);
+    assert_eq!(
+        snap1.thinking_text,
+        [ThinkingText {
+            before: 1,
+            text: "half ".into(),
+        }]
+    );
+
+    // 2. Provider fails after streaming thinking with no text/calls.
+    agent.prompt("second", never_cancel()).await;
+    let events = drain(&mut rx);
+    assert_eq!(outcome(&events), Outcome::Failed);
+    let snap2 = agent.transcript().lock().unwrap().clone();
+    assert_eq!(snap2.messages, [Msg::user("first"), Msg::user("second")]);
+    assert_eq!(
+        snap2.thinking_text,
+        [
+            ThinkingText {
+                before: 1,
+                text: "half ".into(),
+            },
+            ThinkingText {
+                before: 2,
+                text: "before error".into(),
+            },
+        ]
+    );
+
+    // 3. Retry succeeds; previous partial thinking stays at its original boundaries.
+    agent.prompt("third", never_cancel()).await;
+    assert_eq!(outcome(&drain(&mut rx)), Outcome::Done);
+    let snap3 = agent.transcript().lock().unwrap().clone();
+    assert_eq!(snap3.messages.len(), 4);
+    assert_eq!(
+        snap3.thinking_text,
+        [
+            ThinkingText {
+                before: 1,
+                text: "half ".into(),
+            },
+            ThinkingText {
+                before: 2,
+                text: "before error".into(),
+            },
+            ThinkingText {
+                before: 3,
+                text: "final thought".into(),
+            },
+        ]
+    );
+
+    // Provider never saw synthetic assistant messages or thinking text.
+    let third_req = seen.lock().unwrap()[2].clone();
+    let roles: Vec<&str> = third_req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["system", "user", "user", "user"]);
+
+    let (session, msgs) = Session::resume(agent.session.path()).await.unwrap();
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let resumed = Agent::new(
+        Some(Config::openai(&url, "", "mock")),
+        msgs,
+        dir,
+        session,
+        Host::empty(tx2),
+    );
+    assert_eq!(*resumed.transcript().lock().unwrap(), snap3);
 }

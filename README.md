@@ -131,6 +131,16 @@ restarting it. A session already attached to another terminal stays there.
 - `/delete` opens a deletion picker. You can also press **Delete** in `/sessions`. Only **y**
   permanently removes the selected log; **n** or **Esc** cancels. Open sessions are protected.
 
+### Thinking history
+
+Runes saves the thinking text a provider streams for display in the session's JSONL log, including
+partial text received before cancellation or failure. Switching sessions or restarting restores it
+beside the corresponding replies and tool calls. `/config` → `show_thinking` hides or shows it;
+**hiding it does not disable logging**. Older sessions without these entries cannot restore them.
+
+These display entries are not sent to the model or used for compaction. Provider-specific
+reasoning data and the `/thinking` level are handled separately.
+
 ### Sign in from runes-tui
 
 1. Enable a browser provider in `~/.runes/config.json` before starting runes. See

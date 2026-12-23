@@ -284,12 +284,13 @@ async fn queue_engine(test: &str) -> (PathBuf, Engine) {
     let agent = Agent::new(None, vec![], dir.clone(), session, host.clone());
     let pending = agent.pending();
     let active_cancel = agent.active_cancel();
+    let transcript = agent.transcript();
     let engine = Engine {
         task: tokio::spawn(agent::run(agent, command_rx)),
         host,
         commands: command_tx,
         events: event_rx,
-        transcript: Arc::new(Mutex::new(Vec::new())),
+        transcript,
         pending,
         active_cancel,
         session_id: "s1".into(),

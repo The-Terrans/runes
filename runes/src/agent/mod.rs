@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use runes_protocol::provider::ThinkingLevel;
-use runes_protocol::ui::ContextInfo;
+use runes_protocol::ui::{ContextInfo, Snapshot, ThinkingText};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -39,6 +39,8 @@ const SUMMARY_CHARS: usize = 110;
 pub struct Agent {
     cfg: Option<Config>,
     msgs: Vec<Msg>,
+    /// UI-only streamed thinking blocks positioned against `msgs[1..]`.
+    thinking_text: Vec<ThinkingText>,
     sections: Vec<(String, String)>,
     fresh: Option<Fresh>,
     cwd: PathBuf,
@@ -46,7 +48,7 @@ pub struct Agent {
     host: Arc<Host>,
     /// The conversation between turns, without the system prompt. A UI's `snapshot`
     /// reads it; the turn in progress is tracked from events instead.
-    settled: Arc<Mutex<Vec<Msg>>>,
+    settled: Arc<Mutex<Snapshot>>,
     /// Pending steering and follow-up messages for this session.
     pending: Arc<Mutex<PendingQueue>>,
     /// Cancel switch of the currently running turn, shared with the UI server.
@@ -160,14 +162,19 @@ impl Agent {
         msgs.retain(|m| m.role != Role::System);
         let fresh = msgs.is_empty().then_some(Fresh::SessionStart);
         let sections = session.history().sections.clone();
+        let mut thinking_text = session.history().thinking_text.clone();
         msgs.insert(0, turn_start::system_message(&cwd, &sections));
-        let repaired = close_dangling_tool_calls(&mut msgs);
+        let repaired = close_dangling_tool_calls(&mut msgs, &mut thinking_text);
         if repaired > 0 {
             host.emit(Event::Notice(format!(
                 "{repaired} tool call(s) from the previous run never finished; marked as interrupted"
             )));
         }
-        let settled = Arc::new(Mutex::new(msgs[1..].to_vec()));
+        let settled = Arc::new(Mutex::new(Snapshot {
+            messages: msgs[1..].to_vec(),
+            thinking_text: thinking_text.clone(),
+            running: None,
+        }));
         let (provider, model) = cfg
             .as_ref()
             .map(|c| (c.provider.as_str(), c.model.as_str()))
@@ -182,6 +189,7 @@ impl Agent {
         Self {
             cfg,
             msgs,
+            thinking_text,
             sections,
             fresh,
             cwd,
@@ -318,7 +326,7 @@ impl Agent {
     }
 
     /// The conversation as of the last turn boundary, without the system prompt.
-    pub fn transcript(&self) -> Arc<Mutex<Vec<Msg>>> {
+    pub fn transcript(&self) -> Arc<Mutex<Snapshot>> {
         self.settled.clone()
     }
 
@@ -354,7 +362,11 @@ impl Agent {
     }
 
     fn settle(&self) {
-        *self.settled.lock().unwrap() = self.msgs[1..].to_vec();
+        *self.settled.lock().unwrap() = Snapshot {
+            messages: self.msgs[1..].to_vec(),
+            thinking_text: self.thinking_text.clone(),
+            running: None,
+        };
     }
 
     /// A model reply, marked with the provider and model that wrote it, so its `extra`
@@ -457,6 +469,7 @@ impl Agent {
                 anyhow::bail!("{}", crate::config::NO_MODEL);
             };
             let mut partial = String::new();
+            let mut thinking = String::new();
             let streamed = {
                 let host = self.host.clone();
                 let mut on_delta = |d: provider::StreamDelta<'_>| match d {
@@ -465,6 +478,7 @@ impl Agent {
                         host.emit(Event::Text(t.to_string()));
                     }
                     provider::StreamDelta::Thinking(t) => {
+                        thinking.push_str(t);
                         host.emit(Event::Thinking(t.to_string()));
                     }
                 };
@@ -474,6 +488,9 @@ impl Agent {
                     r = provider::stream_chat(&self.host, cfg, &self.msgs, &specs, self.thinking, &mut on_delta) => Some(r),
                 }
             };
+            if !thinking.is_empty() {
+                self.push_thinking_text(thinking).await;
+            }
 
             let Some(result) = streamed else {
                 // Keep what the user already saw, and tell the model it was cut off.
@@ -622,6 +639,15 @@ impl Agent {
         self.host.emit(ev);
     }
 
+    /// Record UI-only streamed thinking at the current transcript boundary.
+    async fn push_thinking_text(&mut self, text: String) {
+        if let Err(e) = self.session.append_thinking_text(&text).await {
+            self.emit(Event::Notice(format!("session write failed: {e:#}")));
+        }
+        let before = self.msgs.len().saturating_sub(1);
+        self.thinking_text.push(ThinkingText { before, text });
+    }
+
     /// Record a message that isn't a full model reply; see `push_reply` for those.
     async fn push(&mut self, m: Msg) {
         if let Err(e) = self.session.append(&m).await {
@@ -658,9 +684,11 @@ fn first_line(s: &str) -> String {
 }
 
 /// A session killed mid-tool leaves tool calls without results, and providers reject
-/// that transcript. Answer each missing one in place. Returns how many were added.
-pub fn close_dangling_tool_calls(msgs: &mut Vec<Msg>) -> usize {
+/// that transcript. Answer each missing one in place and shift later `thinking_text`
+/// positions accordingly. Returns how many were added.
+pub fn close_dangling_tool_calls(msgs: &mut Vec<Msg>, thinking_text: &mut [ThinkingText]) -> usize {
     let mut out = Vec::with_capacity(msgs.len());
+    let mut non_system = 0usize;
     let mut added = 0;
     let mut iter = std::mem::take(msgs).into_iter().peekable();
 
@@ -670,6 +698,9 @@ pub fn close_dangling_tool_calls(msgs: &mut Vec<Msg>) -> usize {
             .as_ref()
             .map(|c| c.iter().map(|c| c.id.clone()).collect())
             .unwrap_or_default();
+        if m.role != Role::System {
+            non_system += 1;
+        }
         out.push(m);
         if wanted.is_empty() {
             continue;
@@ -680,19 +711,50 @@ pub fn close_dangling_tool_calls(msgs: &mut Vec<Msg>) -> usize {
             if let Some(id) = &next.tool_call_id {
                 answered.push(id.clone());
             }
+            non_system += 1;
             out.push(next);
         }
-        for id in wanted.into_iter().filter(|id| !answered.contains(id)) {
-            out.push(Msg::tool(
-                id,
-                "Not run: the session ended before this tool finished.",
-            ));
-            added += 1;
+        let missing: Vec<String> = wanted
+            .into_iter()
+            .filter(|id| !answered.contains(id))
+            .collect();
+        if !missing.is_empty() {
+            let insert_at = non_system;
+            let count = missing.len();
+            for t in thinking_text.iter_mut() {
+                if t.before >= insert_at {
+                    t.before += count;
+                }
+            }
+            for id in missing {
+                out.push(Msg::tool(
+                    id,
+                    "Not run: the session ended before this tool finished.",
+                ));
+                non_system += 1;
+                added += 1;
+            }
         }
     }
 
     *msgs = out;
     added
+}
+
+/// Drop thinking blocks belonging to summarised messages and rebase kept ones past
+/// the newly inserted summary message at index 0.
+pub(crate) fn rebase_thinking_after_compaction(
+    thinking_text: &mut Vec<ThinkingText>,
+    dropped: usize,
+) {
+    thinking_text.retain_mut(|t| {
+        if t.before < dropped {
+            false
+        } else {
+            t.before = t.before - dropped + 1;
+            true
+        }
+    });
 }
 
 fn system_prompt(cwd: &std::path::Path) -> String {

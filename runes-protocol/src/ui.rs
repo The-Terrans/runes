@@ -173,8 +173,20 @@ pub struct ToolInfo {
 pub struct Snapshot {
     /// The session log's messages, without the system prompt.
     pub messages: Vec<Msg>,
+    /// Display-only thinking from settled turns, never part of a provider request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_text: Vec<ThinkingText>,
     /// The turn in progress, or `null`.
     pub running: Option<Running>,
+}
+
+/// A block of streamed thinking in transcript order. An interrupted step can have
+/// no assistant message, so its text can appear at the end of the transcript.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ThinkingText {
+    /// Render after this many `Snapshot::messages`, before the next message if any.
+    pub before: usize,
+    pub text: String,
 }
 
 /// A turn in progress, for a UI that connects mid-turn.
@@ -419,6 +431,10 @@ mod tests {
             ts: 6,
             event: Event::Snapshot(Snapshot {
                 messages: vec![Msg::user("hi")],
+                thinking_text: vec![ThinkingText {
+                    before: 1,
+                    text: "earlier".into(),
+                }],
                 running: Some(Running {
                     prompt: "hi".into(),
                     started_ts: 4,
@@ -435,8 +451,20 @@ mod tests {
             }),
         };
         let v = serde_json::to_value(&snap).unwrap();
+        assert_eq!(
+            v["thinking_text"],
+            json!([{"before": 1, "text": "earlier"}])
+        );
         assert_eq!(v["running"]["tools"][0]["state"], "ok");
         assert_eq!(serde_json::from_value::<Broadcast>(v).unwrap(), snap);
+    }
+
+    #[test]
+    fn snapshots_without_thinking_keep_the_legacy_shape() {
+        let old = json!({"messages": [], "running": null});
+        let snap: Snapshot = serde_json::from_value(old.clone()).unwrap();
+        assert!(snap.thinking_text.is_empty());
+        assert_eq!(serde_json::to_value(snap).unwrap(), old);
     }
 
     #[test]
