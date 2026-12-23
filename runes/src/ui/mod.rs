@@ -797,8 +797,13 @@ impl Server {
         let reply = reply.unwrap_or_else(|_| Err("the engine stopped".into()));
         // A turn that follows keeps us busy until its turn_end.
         if !matches!(reply, Ok(RunReply { turn: true, .. })) {
-            self.busy = None;
-            *self.active_cancel.lock().unwrap() = None;
+            // The agent may already have installed a queued follow-up's cancel sender.
+            if let Some(command) = self.busy.take() {
+                let mut active = self.active_cancel.lock().unwrap();
+                if active.as_ref().is_some_and(|tx| tx.same_channel(&command)) {
+                    *active = None;
+                }
+            }
         }
         if id.is_null() {
             return;

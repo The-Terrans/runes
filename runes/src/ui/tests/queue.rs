@@ -265,9 +265,8 @@ async fn queue_add_when_idle_starts_a_turn_instead_of_stranding_the_message() {
     ui.finish().await;
 }
 
-#[tokio::test]
-async fn send_queue_replays_surviving_pending_messages_on_reattach() {
-    let dir = tmp("ui-queue-reattach");
+async fn queue_engine(test: &str) -> (PathBuf, Engine) {
+    let dir = tmp(test);
     let runes = dir.join(".runes");
     std::fs::create_dir_all(&runes).unwrap();
     let session = Session::create_in(&runes.join("sessions"), "mock", &dir)
@@ -284,11 +283,7 @@ async fn send_queue_replays_surviving_pending_messages_on_reattach() {
     let host = Host::load(&runes, ctx, event_tx);
     let agent = Agent::new(None, vec![], dir.clone(), session, host.clone());
     let pending = agent.pending();
-    pending
-        .lock()
-        .unwrap()
-        .add(QueueKind::FollowUp, "survives disconnect".into())
-        .unwrap();
+    let active_cancel = agent.active_cancel();
     let engine = Engine {
         task: tokio::spawn(agent::run(agent, command_rx)),
         host,
@@ -296,7 +291,7 @@ async fn send_queue_replays_surviving_pending_messages_on_reattach() {
         events: event_rx,
         transcript: Arc::new(Mutex::new(Vec::new())),
         pending,
-        active_cancel: Arc::new(Mutex::new(None)),
+        active_cancel,
         session_id: "s1".into(),
         session_path: dir.join("s1.jsonl"),
         model: "mock".into(),
@@ -306,7 +301,18 @@ async fn send_queue_replays_surviving_pending_messages_on_reattach() {
         cwd: dir.clone(),
         log: runes.join("logs/runes.log"),
     };
+    (dir, engine)
+}
 
+#[tokio::test]
+async fn send_queue_replays_surviving_pending_messages_on_reattach() {
+    let (dir, engine) = queue_engine("ui-queue-reattach").await;
+    engine
+        .pending
+        .lock()
+        .unwrap()
+        .add(QueueKind::FollowUp, "survives disconnect".into())
+        .unwrap();
     let (ui_side, server_side) = tokio::io::duplex(64 * 1024);
     let (_, sw) = tokio::io::split(server_side);
     let (outbox, writer) = Outbox::spawn(sw);
@@ -326,6 +332,57 @@ async fn send_queue_replays_surviving_pending_messages_on_reattach() {
             && m["params"]["messages"]
                 == json!([{"id": 1, "kind": "follow_up", "text": "survives disconnect"}])
     }));
+
+    drop(server);
+    engine.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn delayed_command_reply_preserves_followup_cancel_and_clears_owned() {
+    let (dir, engine) = queue_engine("ui-queue-delayed-reply").await;
+    let mut server = Server::new(&engine, Outbox::detached(), 1);
+
+    // The agent started a follow-up before the UI received the command reply.
+    let (cmd_tx, cmd_rx) = watch::channel(false);
+    let (follow_tx, follow_rx) = watch::channel(false);
+    let (_reply_tx, reply_rx) = oneshot::channel();
+    server.busy = Some(cmd_tx);
+    server.command = Some((json!(1), reply_rx));
+    *server.active_cancel.lock().unwrap() = Some(follow_tx);
+
+    server.on_command_reply(Ok(Ok(RunReply {
+        text: None,
+        turn: false,
+    })));
+    assert!(server.busy.is_none());
+    assert!(server.is_busy(), "the follow-up is still running");
+
+    let flow = server
+        .on_line(&json!({"id": 2, "method": method::CANCEL, "params": {}}).to_string())
+        .await;
+    assert!(matches!(flow, Flow::Go));
+    assert!(
+        *follow_rx.borrow(),
+        "CANCEL must reach the follow-up receiver"
+    );
+    assert!(
+        !*cmd_rx.borrow(),
+        "old command receiver must not be cancelled"
+    );
+
+    // With no follow-up, a finished command must not leave the server busy.
+    let (owned_tx, _owned_rx) = watch::channel(false);
+    let (_reply_tx2, reply_rx2) = oneshot::channel();
+    server.busy = Some(owned_tx.clone());
+    server.command = Some((json!(3), reply_rx2));
+    *server.active_cancel.lock().unwrap() = Some(owned_tx);
+
+    server.on_command_reply(Ok(Ok(RunReply {
+        text: None,
+        turn: false,
+    })));
+    assert!(!server.is_busy());
 
     drop(server);
     engine.shutdown().await;

@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs::TryLockError;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
@@ -21,6 +21,7 @@ const CTL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const SHOWN_MATCHES: usize = 5;
+const LOCK_RETRY_LIMIT: usize = 64;
 
 /// Snapshot of a running daemon's state, returned over its control socket.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,23 +65,55 @@ pub struct SessionLock {
 
 impl SessionLock {
     pub fn acquire(run_dir: &Path, session_id: &str) -> Result<Self, String> {
+        Self::acquire_with_hook(run_dir, session_id, |_| {})
+    }
+
+    fn acquire_with_hook<F: FnMut(usize)>(
+        run_dir: &Path,
+        session_id: &str,
+        mut after_open: F,
+    ) -> Result<Self, String> {
         ensure_run_dir(run_dir)?;
         let path = lock_path(run_dir, session_id);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        match file.try_lock() {
-            Ok(()) => Ok(Self { path, file }),
-            Err(TryLockError::WouldBlock) => Err(format!(
-                "session {session_id} is already running (use `runes --attach {session_id}`)"
-            )),
-            Err(TryLockError::Error(e)) => Err(format!("locking {}: {e}", path.display())),
+        for attempt in 0..LOCK_RETRY_LIMIT {
+            let file = match std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
+            // Cleanup can unlink the file between open and lock. An exclusive lock
+            // only protects this session if the directory still names that inode.
+            after_open(attempt);
+            match file.try_lock() {
+                Ok(()) => match path_matches_file(&file, &path) {
+                    Ok(PathMatch::Same) => {
+                        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                        return Ok(Self { path, file });
+                    }
+                    Ok(PathMatch::Missing | PathMatch::Replaced) => continue,
+                    Err(e) => return Err(format!("verifying lock {}: {e}", path.display())),
+                },
+                Err(TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "session {session_id} is already running (use `runes --attach {session_id}`)"
+                    ));
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(format!("locking {}: {e}", path.display()));
+                }
+            }
         }
+        Err(format!(
+            "locking {}: lock file changed repeatedly",
+            path.display()
+        ))
     }
 
     /// Record UI activity, not log writes: a background turn can finish much later.
@@ -91,7 +124,33 @@ impl SessionLock {
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        unlink_if_same_inode(&self.file, &self.path);
+    }
+}
+
+enum PathMatch {
+    Same,
+    Missing,
+    Replaced,
+}
+
+fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+fn path_matches_file(file: &std::fs::File, path: &Path) -> std::io::Result<PathMatch> {
+    let file_meta = file.metadata()?;
+    match std::fs::symlink_metadata(path) {
+        Ok(path_meta) if file_id(&path_meta) == file_id(&file_meta) => Ok(PathMatch::Same),
+        Ok(_) => Ok(PathMatch::Replaced),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PathMatch::Missing),
+        Err(e) => Err(e),
+    }
+}
+
+fn unlink_if_same_inode(file: &std::fs::File, path: &Path) {
+    if matches!(path_matches_file(file, path), Ok(PathMatch::Same)) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -377,19 +436,24 @@ pub async fn others(run_dir: &Path) -> Vec<RunningInfo> {
         if id.is_some_and(|id| live_sessions.contains(id)) {
             continue;
         }
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&lock)
-        {
-            if file.try_lock().is_ok() {
-                let _ = std::fs::remove_file(&lock);
-            }
-        }
+        cleanup_stale_lock_with_hook(&lock, || {});
     }
 
     live.sort_by(|a, b| b.session_id.cmp(&a.session_id));
     live
+}
+
+fn cleanup_stale_lock_with_hook<F: FnOnce()>(lock: &Path, after_open: F) {
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock)
+    {
+        after_open();
+        if file.try_lock().is_ok() {
+            unlink_if_same_inode(&file, lock);
+        }
+    }
 }
 
 /// A plain interactive launch returns to the last UI left in this project. The lock
@@ -421,15 +485,38 @@ pub async fn is_session_running(run_dir: &Path, session_id: &str) -> bool {
 
 /// Catch engines still starting or temporarily unable to answer status requests.
 pub(super) fn session_locked(run_dir: &Path, session_id: &str) -> bool {
+    session_locked_with_hook(run_dir, session_id, |_| {})
+}
+
+fn session_locked_with_hook<F: FnMut(usize)>(
+    run_dir: &Path,
+    session_id: &str,
+    mut after_open: F,
+) -> bool {
     let lock = lock_path(run_dir, session_id);
-    if let Ok(file) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&lock)
-    {
-        return matches!(file.try_lock(), Err(TryLockError::WouldBlock));
+    for attempt in 0..LOCK_RETRY_LIMIT {
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lock)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            // Only report an available session when we can verify it.
+            Err(_) => return true,
+        };
+        after_open(attempt);
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) => return true,
+            Ok(()) => match path_matches_file(&file, &lock) {
+                Ok(PathMatch::Same | PathMatch::Missing) => return false,
+                Ok(PathMatch::Replaced) => continue,
+                Err(_) => return true,
+            },
+            Err(TryLockError::Error(_)) => return true,
+        }
     }
-    false
+    true
 }
 
 /// Find one running engine by exact session id or unique substring match.
@@ -601,3 +688,7 @@ pub fn redirect_stdio_to_devnull() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_tests.rs"]
+mod tests;
